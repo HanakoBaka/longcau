@@ -1642,7 +1642,7 @@
 
     <!-- Chú thích điều khiển & cơ chế đánh góc dưới trái -->
     <div id="controls-legend" class="hud-hidden">
-        <div><span class="keycap">WASD</span> Đón cầu trước mặt trong tầm vợt (<b>Sân trên 1.95m</b> • <b>Sân sau 1.65m</b>) — Cao quá phải chờ rơi / <b>Space</b> nhảy, thấp sát sàn vẫn cứu được!</div>
+        <div><span class="keycap">WASD</span> Đón cầu trong tầm vợt trước mặt (<b>2.7m–3.25m</b> • <b>cầu cao tới 3.65m</b> • <b>tự rướn cứu cầu thấp</b>) — <b>Space</b> nhảy đập / lướt nhanh</div>
         <div style="color:#fde68a;"><span class="keycap" style="border-color:rgba(251,191,36,0.6);">SÂN SAU/GIỮA</span> <b>Trên đầu + Điểm Ngọt:</b> LMB Đập Smash • RMB Cắt lưới | <b>Sớm/Muộn/Thấp:</b> LMB Phông/Cứu sâu • RMB Đánh ngang/Bỏ nhỏ</div>
         <div style="color:#6ee7b7;"><span class="keycap" style="border-color:rgba(52,211,153,0.6);">SÂN TRÊN / LƯỚI</span> <b>Tầm cao + Ngọt:</b> LMB Vồ đập lưới • RMB Gài lưới | <b>Cầu thấp:</b> LMB Cứu bung sâu • RMB Gài lưới / Đẩy ngang</div>
         <div style="color:#7dd3fc;"><span class="keycap" style="border-color:rgba(56,189,248,0.6);">🛡 ĐỠ SMASH</span> LMB Bung cao • RMB Chặn lưới (Ngọt: Phản tạt) | <span class="keycap">Shift/Q</span> Làm chậm • <span class="keycap">Space</span> Nhảy/Lướt</div>
@@ -2020,7 +2020,7 @@
             <div class="tab-pane" id="tab-guide">
                 <div class="guide-card">
                     <h4>1. Vị trí đón cầu & Ngắm điểm rơi</h4>
-                    <p>Di chuyển bước chân để quả cầu nằm <b>phía trước mặt</b> trong bán kính tầm vợt (<b>1.95m</b> ở sân trên, <b>1.65m</b> ở sân sau — hiện nửa vòng xanh dương trên bản đồ mini). Di chuột đặt <b>vòng tròn vàng</b> bên sân đối thủ để chọn điểm cầu rơi.</p>
+                    <p>Tầm vợt được ưu tiên vươn rộng về <b>phía trước mặt (2.70m–2.85m, cứu cầu thấp tới 3.25m+)</b> và đón cầu cao tới <b>3.65m</b> (tự bật nhẹ khi đón cầu cao trước mặt &amp; tự rướn bước khi cứu cầu thấp sát sàn). Di chuột đặt <b>vòng tròn vàng</b> bên sân đối thủ để chọn điểm cầu rơi.</p>
                 </div>
                 <div class="guide-card">
                     <h4>2. Cách ra đòn theo Vùng sân × Điểm ngọt</h4>
@@ -4385,8 +4385,9 @@
        5. PHYSICS MODULE — Quỹ đạo khí động học chính xác & Va chạm lưới BWF
        ========================================================================= */
     const PhysicsModule = {
-        GRAVITY: 13.8,
-        DRAG: 0.45,
+        // Điều chỉnh trọng lực & lực cản gần cầu lông thật hơn: cầu rơi êm ở cuối quỹ đạo, dễ đón cầu cao trước mặt & có thêm nhịp cứu cầu thấp
+        GRAVITY: 11.2,
+        DRAG: 0.65,
         FLOOR_Y: 0.025,
 
         getNetHeightAt(x) {
@@ -4462,23 +4463,27 @@
                 case 'ai_drop':
                 case 'defend_block':
                     T = Math.max(0.68, 0.42 + dist * 0.068);
-                    minNetClear = 0.10;
-                    maxT = 1.45;
+                    minNetClear = startPos.y < 1.0 ? 0.16 : 0.10;
+                    maxT = 1.72;
                     break;
                 case 'net_lift':
                 case 'defend_lift':
                     T = Math.max(1.28, 0.85 + dist * 0.078);
                     minNetClear = 0.72;
+                    maxT = 2.38;
                     break;
                 case 'clear':
                 default:
                     T = Math.max(1.22, 0.78 + dist * 0.076);
-                    minNetClear = 0.65;
+                    minNetClear = 0.66;
+                    maxT = 2.35;
                     break;
             }
 
             if (quality === 'stretch') {
-                minNetClear = Math.max(0.03, minNetClear - 0.06);
+                // Giữ khoảng hở qua lưới an toàn cho các pha rướn cứu cầu thấp sát sàn
+                const safeFloor = startPos.y < 1.0 ? 0.14 : 0.05;
+                minNetClear = Math.max(safeFloor, minNetClear - 0.05);
             } else if (quality === 'perfect' && (shotType === 'smash' || shotType === 'jump_smash' || shotType === 'net_kill')) {
                 T = Math.max(0.26, T * 0.93);
             }
@@ -4490,7 +4495,7 @@
             if (crossesNet && Math.abs(dz) > 0.1) {
                 const frac = Math.max(0.02, Math.min(0.98, (0 - startPos.z) / dz));
                 const k = this.DRAG;
-                for (let iter = 0; iter < 42; iter++) {
+                for (let iter = 0; iter < 60; iter++) {
                     const oneMinusExpKT = 1 - Math.exp(-k * T);
                     const inside = Math.max(0.001, 1 - frac * oneMinusExpKT);
                     const tNet = -Math.log(inside) / k;
@@ -4802,9 +4807,10 @@
         queueShotBuffer(action) {
             this.bufferedShot = action;
             if (this._bufferTimer) clearTimeout(this._bufferTimer);
+            // Nới bộ đệm click lên 380ms để bấm hơi sớm khi cầu cao đang rơi hoặc đang lao vào cứu cầu thấp vẫn ăn đòn mượt
             this._bufferTimer = setTimeout(() => {
                 this.bufferedShot = null;
-            }, 180);
+            }, 380);
         },
 
         consumeDash() {
@@ -6628,7 +6634,7 @@
 
             if (this.ui.controlsLegend) {
                 this.ui.controlsLegend.innerHTML = `
-                    <div><span class="keycap">${mv}</span> Đón cầu trước mặt trong tầm vợt (<b>Sân trên 1.95m</b> • <b>Sân sau 1.65m</b>) — Cao quá phải chờ rơi / <b>${dj}</b> nhảy, thấp sát sàn vẫn cứu được!</div>
+                    <div><span class="keycap">${mv}</span> Đón cầu trong tầm vợt trước mặt (<b>2.7m–3.25m</b> • <b>cầu cao tới 3.65m</b> • <b>tự rướn cứu cầu thấp</b>) — <b>${dj}</b> nhảy đập / lướt nhanh</div>
                     <div style="color:#fde68a;"><span class="keycap" style="border-color:rgba(251,191,36,0.6);">SÂN SAU/GIỮA</span> <b>Trên đầu + Điểm Ngọt:</b> LMB Đập Smash • RMB Cắt lưới | <b>Sớm/Muộn/Thấp:</b> LMB Phông/Cứu sâu • RMB Đánh ngang/Bỏ nhỏ</div>
                     <div style="color:#6ee7b7;"><span class="keycap" style="border-color:rgba(52,211,153,0.6);">SÂN TRÊN / LƯỚI</span> <b>Tầm cao + Ngọt:</b> LMB Vồ đập lưới • RMB Gài lưới | <b>Cầu thấp:</b> LMB Cứu bung sâu • RMB Gài lưới / Đẩy ngang</div>
                     <div style="color:#7dd3fc;"><span class="keycap" style="border-color:rgba(56,189,248,0.6);">🛡 ĐỠ SMASH</span> LMB Bung cao • RMB Chặn lưới (Ngọt: Phản tạt) | <span class="keycap">${sm}</span> Làm chậm • <span class="keycap">${dj}</span> Nhảy/Lướt</div>
@@ -7079,16 +7085,16 @@
                         pill: 'LMB: ⬆ Cứu bung sâu',
                         label: isSweetSpot ? 'CỨU BUNG SÂU ĐẸP!' : 'HẤT BUNG CỨU CẦU (LIFT)',
                         color: '#2dd4bf',
-                        anim: 'clear',
+                        anim: 'rescue',
                         hot: isSweetSpot
                     },
-                    rmb: sPos.y < 0.85
+                    rmb: sPos.y < 0.95
                         ? {
                             type: 'drop',
                             pill: 'RMB: 🎯 Gài lưới cứu cầu',
                             label: isSweetSpot ? 'GÀI LƯỚI CỨU CẦU ĐỈNH!' : 'GÀI LƯỚI CỨU CẦU!',
                             color: '#6ee7b7',
-                            anim: 'drop',
+                            anim: 'rescue',
                             hot: isSweetSpot
                         }
                         : {
@@ -7123,14 +7129,14 @@
                 };
             }
 
-            if (sPos.y < 0.88) {
+            if (sPos.y < 0.95) {
                 return {
                     lmb: {
                         type: 'clear',
                         pill: 'LMB: ⬆ Cứu phông sâu',
                         label: isSweetSpot ? 'CỨU PHÔNG SÂU ĐẸP!' : 'PHÔNG CỨU CẦU!',
                         color: '#2dd4bf',
-                        anim: 'clear',
+                        anim: 'rescue',
                         hot: isSweetSpot
                     },
                     rmb: {
@@ -7138,13 +7144,13 @@
                         pill: 'RMB: 🎯 Bỏ nhỏ cứu cầu',
                         label: 'BỎ NHỎ CỨU CẦU!',
                         color: '#6ee7b7',
-                        anim: 'drop',
+                        anim: 'rescue',
                         hot: isSweetSpot
                     }
                 };
             }
 
-            if (sPos.y < 1.48) {
+            if (sPos.y < 1.45) {
                 return {
                     lmb: {
                         type: 'clear',
@@ -7210,11 +7216,12 @@
             const sPos = this.shuttle.pos;
             const pPos = this.player.pos;
 
-            const horizDist = Math.hypot(sPos.x - pPos.x, sPos.z - pPos.z);
+            const dx = sPos.x - pPos.x;
             const frontDist = pPos.z - sPos.z;
-            const isInFront = frontDist > 0.0;
+            const horizDist = Math.hypot(dx, frontDist);
 
-            const isFrontCourt = sPos.z < 2.55;
+            const isLowShuttle = sPos.y < 1.25;
+            const isFrontCourt = sPos.z < 2.65;
             const isDefendingSmash = (
                 this.state === 'RALLY' &&
                 this.shuttle.lastHitter === 'ai' &&
@@ -7222,50 +7229,57 @@
             );
 
             const isAirborne = this.player.jumpY > 0.10;
-            const maxReachY = 2.68 + this.player.jumpY * 1.25;
-            const minReachY = 0.045;
+            // Nới trần đón cầu cao trước mặt lên 3.68m (đủ đón cầu bổng trước trán/mặt mà không phải chờ rơi thẳng đỉnh đầu)
+            const maxReachY = 3.68 + this.player.jumpY * 1.35;
+            const minReachY = 0.025;
             const isTooHigh = sPos.y > maxReachY;
 
-            const hitRadius = isDefendingSmash ? 1.85 : (isFrontCourt ? 1.95 : 1.65);
+            // Vùng đánh hình elip ưu tiên tầm vươn phía trước mặt FPV + cộng mạnh tầm rướn khi cứu cầu thấp hoặc đang lướt
+            const dashBonusFront = this.player.dashTimer > 0 ? 0.32 : 0;
+            const dashBonusSide = this.player.dashTimer > 0 ? 0.25 : 0;
+            const reachFront = (isDefendingSmash ? 2.75 : (isFrontCourt ? 2.85 : 2.72))
+                + (isLowShuttle ? 0.42 : 0)
+                + dashBonusFront;
+            const reachSide = (isDefendingSmash ? 2.38 : (isFrontCourt ? 2.48 : 2.28))
+                + (isLowShuttle ? 0.35 : 0)
+                + dashBonusSide;
+            const reachBack = isLowShuttle ? 0.80 : 0.92;
+
+            const zLimit = frontDist >= 0 ? reachFront : reachBack;
+            const normDist = Math.hypot(dx / reachSide, frontDist / zLimit);
 
             const inHorizReach = (
                 this.state === 'RALLY' &&
                 this.shuttle.lastHitter === 'ai' &&
-                isInFront &&
-                sPos.z > -0.10 &&
+                sPos.z > -0.25 &&
                 sPos.y >= minReachY &&
-                horizDist <= hitRadius
+                normDist <= 1.0
             );
 
             const canHit = inHorizReach && !isTooHigh;
             const showRing = inHorizReach;
 
-            const sweetMin = isFrontCourt ? 0.28 : 0.35;
-            const sweetMax = isDefendingSmash ? 1.42 : (isFrontCourt ? 1.48 : 1.32);
-            const minFrontSweet = isFrontCourt ? 0.12 : 0.16;
-
-            const isTooCloseLate = (frontDist < minFrontSweet || horizDist < sweetMin);
-            const isSweetSpot = canHit && (
-                (isAirborne && frontDist >= 0.12 && horizDist <= sweetMax + 0.15) ||
-                (!isTooCloseLate && horizDist <= sweetMax)
-            );
-            const isLowBall = isFrontCourt ? (sPos.y < 1.22) : (sPos.y < 1.48);
+            // Điểm ngọt mở rộng cho cả cầu cao phía trước mặt (tới ~2.1m phía trước) thay vì chỉ ngay trên đỉnh đầu
+            const sweetNormMax = isAirborne ? 0.86 : (isDefendingSmash ? 0.82 : 0.78);
+            const isBehindLate = frontDist < -0.28;
+            const isSweetSpot = canHit && !isBehindLate && normDist <= sweetNormMax;
+            const isLowBall = isFrontCourt ? (sPos.y < 1.22) : (sPos.y < 1.45);
 
             let timingPhase = 'outside';
             if (showRing) {
                 if (isTooHigh) timingPhase = 'too_high';
                 else if (isSweetSpot) timingPhase = isLowBall ? 'rescue_sweet' : 'sweet';
-                else if (isTooCloseLate) timingPhase = 'late';
+                else if (isBehindLate) timingPhase = 'late';
                 else timingPhase = 'early';
             }
 
             let approachNorm = 0;
             if (isTooHigh) {
                 const heightOver = sPos.y - maxReachY;
-                approachNorm = Math.max(0, Math.min(0.42, 0.42 * (1 - Math.min(1, heightOver / 2.6))));
+                approachNorm = Math.max(0, Math.min(0.42, 0.42 * (1 - Math.min(1, heightOver / 2.2))));
             } else {
-                const sweetCenter = (sweetMin + sweetMax) * 0.5;
-                approachNorm = Math.max(0, Math.min(1, (hitRadius - horizDist) / Math.max(0.25, hitRadius - sweetCenter)));
+                // Vòng căn nhịp thu nhỏ mượt về điểm ngọt khi normDist đi từ 1.0 vào vùng <= 0.65
+                approachNorm = Math.max(0, Math.min(1, (1.0 - normDist) / 0.42));
             }
 
             const plan = this.resolveShotPlan(isFrontCourt, isSweetSpot, isDefendingSmash, sPos, isAirborne);
@@ -7276,7 +7290,10 @@
                 isTooHigh,
                 isLowBall,
                 maxReachY,
-                hitRadius,
+                hitRadius: reachFront,
+                reachFront,
+                reachSide,
+                normDist,
                 approachNorm,
                 horizDist,
                 frontDist,
@@ -7285,12 +7302,12 @@
                 isFrontCourt,
                 isDefendingSmash,
                 isAirborne,
-                quality: isSweetSpot ? 'perfect' : (horizDist > hitRadius - 0.24 ? 'stretch' : 'good'),
+                quality: isSweetSpot ? 'perfect' : (normDist > 0.86 ? 'stretch' : 'good'),
                 plan
             };
         },
 
-        tryPlayerHit(action) {
+        tryPlayerHit(action, isFloorGrace = false) {
             const win = this.evaluateHitWindow();
             if (!win.canHit) return false;
 
@@ -7299,12 +7316,33 @@
             const chosen = (action === 'drop') ? win.plan.rmb : win.plan.lmb;
             const shotType = chosen.type;
 
-            const jitter = win.quality === 'stretch' ? (Math.random() - 0.5) * 0.30 : 0;
+            // Tự bật nhẹ khi đón cầu cao trước mặt (> 2.85m) để cảm giác vươn người đập cầu thật tay
+            if (sPos.y > 2.85 && !this.player.isJumping) {
+                this.player.isJumping = true;
+                this.player.jumpVy = 2.65;
+                AudioModule.playJump();
+            }
+
+            // Tự rướn bước (lunge) về phía quả cầu khi cứu cầu thấp xa người
+            if (sPos.y < 1.20 && win.horizDist > 0.72) {
+                const lungeRatio = Math.min(0.42, (win.horizDist - 0.55) * 0.20);
+                const dirX = (sPos.x - this.player.pos.x) / Math.max(0.01, win.horizDist);
+                const dirZ = (sPos.z - this.player.pos.z) / Math.max(0.01, win.horizDist);
+                this.player.pos.x = Math.max(-BWF.DOUBLES_HALF_W - 0.35, Math.min(BWF.DOUBLES_HALF_W + 0.35, this.player.pos.x + dirX * lungeRatio));
+                this.player.pos.z = Math.max(0.45, Math.min(BWF.HALF_LENGTH + 0.65, this.player.pos.z + dirZ * lungeRatio));
+                this.player.vel.x = dirX * 3.2;
+                this.player.vel.z = dirZ * 3.2;
+                if (win.horizDist > 1.35) AudioModule.playDash();
+            }
+
+            const jitter = win.quality === 'stretch' ? (Math.random() - 0.5) * 0.24 : 0;
             const targetX = Math.max(-2.45, Math.min(2.45, InputModule.aimX + jitter));
             let targetZ = InputModule.aimZ;
 
             if (shotType === 'slice_drop' || shotType === 'drop' || shotType === 'defend_block') {
-                targetZ = Math.max(-2.35, Math.min(-0.92, InputModule.aimZ));
+                // Nếu cứu bỏ nhỏ từ tầm thấp ở sân giữa/sau, giữ điểm rơi qua lưới thoáng hơn chút để không vướng băng lưới
+                const minDropZ = sPos.y < 0.85 ? -2.65 : -2.35;
+                targetZ = Math.max(minDropZ, Math.min(-1.02, InputModule.aimZ));
             } else if (shotType === 'net_kill') {
                 targetZ = Math.max(-4.35, Math.min(-1.55, InputModule.aimZ));
             } else if (shotType === 'net_lift' || shotType === 'defend_lift') {
@@ -7390,7 +7428,7 @@
             }
             StorageModule.save(this.settings);
 
-            this.showFeedback(chosen.label, chosen.color, subText);
+            this.showFeedback(isFloorGrace ? 'CỨU SÁT SÀN ĐỈNH!' : chosen.label, isFloorGrace ? '#2dd4bf' : chosen.color, subText);
             this._updateHUD();
             return true;
         },
@@ -7482,7 +7520,7 @@
             this.swingAnim.active = true;
             this.swingAnim.type = type;
             this.swingAnim.elapsed = 0;
-            this.swingAnim.duration = type === 'smash' ? 0.26 : (type === 'drop' || type === 'defend' ? 0.22 : 0.28);
+            this.swingAnim.duration = type === 'smash' ? 0.26 : (type === 'drop' || type === 'defend' ? 0.22 : (type === 'rescue' ? 0.25 : 0.28));
         },
 
         _triggerCameraShake(intensity, duration) {
@@ -7764,6 +7802,16 @@
                     }
                 } else if (ev.underNet) {
                     AudioModule.playFaultWhistle();
+                }
+
+                // Ân hạn cứu sát sàn (Coyote Scoop): nếu người chơi vừa bấm cứu cầu đúng khoảnh khắc cầu chạm sàn, cho phép vớt cầu lên mượt mà
+                if (ev.hitFloor && this.shuttle.lastHitter === 'ai' && !this.shuttle.netFault && InputModule.bufferedShot) {
+                    this.shuttle.pos.y = 0.08;
+                    if (this.tryPlayerHit(InputModule.bufferedShot, true)) {
+                        ev.hitFloor = false;
+                    } else {
+                        this.shuttle.pos.y = PhysicsModule.FLOOR_Y;
+                    }
                 }
 
                 if (ev.hitFloor) {
@@ -8219,13 +8267,17 @@
                     ? Math.min(1, baseTrack * 1.18 + 0.1)
                     : baseTrack;
 
-                const clampedPitch = Math.max(-0.24, Math.min(0.88, rawPitchToShuttle * 0.92));
+                // Cho phép camera cúi sâu hơn (-0.76 rad ≈ -43°) khi cầu rơi thấp trước chân để không bị mất tầm nhìn
+                const isLowIncoming = (this.shuttle.lastHitter === 'ai' && this.shuttle.pos.y < 1.35);
+                const minPitch = isLowIncoming ? -0.76 : -0.48;
+                const clampedPitch = Math.max(minPitch, Math.min(0.88, rawPitchToShuttle * 0.94));
                 desiredPitch = basePitch + (clampedPitch - basePitch) * lockBoost;
                 desiredYaw = desiredYaw * (1 - lockBoost * 0.58)
-                    + Math.max(-0.42, Math.min(0.42, rawYawToShuttle * 0.65)) * lockBoost;
+                    + Math.max(-0.44, Math.min(0.44, rawYawToShuttle * 0.65)) * lockBoost;
             }
 
-            const smoothPitch = Math.min(1, dt * 8.5);
+            const pitchRate = (this.state === 'RALLY' && this.shuttle.lastHitter === 'ai' && this.shuttle.pos.y < 1.35) ? 11.5 : 8.5;
+            const smoothPitch = Math.min(1, dt * pitchRate);
             const smoothYaw = Math.min(1, dt * 9.0);
             p.camPitch += (desiredPitch - p.camPitch) * smoothPitch;
             p.camYaw += (desiredYaw - p.camYaw) * smoothYaw;
@@ -8288,6 +8340,15 @@
                         rx = 0.35 - swing * 0.52;
                         ry = -0.15 + swing * 1.10;
                         rz = 0.95 - swing * 0.25;
+                    } else if (this.swingAnim.type === 'rescue') {
+                        // Động tác vớt cầu thấp từ dưới lên đầy uy lực
+                        px -= swing * 0.20;
+                        py += (-0.22 + progress * 0.36);
+                        pz -= swing * 0.30;
+                        rx = 0.68 - progress * 1.15;
+                        ry = -0.22 + swing * 0.62;
+                        rz = 0.40 - swing * 0.22;
+                        swooshOpacity = swing * 0.24;
                     } else {
                         px -= swing * 0.38;
                         py += swing * 0.10;
@@ -8404,14 +8465,17 @@
             ctx.arc(mapX(AIModule.pos.x), mapY(AIModule.pos.z), 4.5, 0, Math.PI * 2);
             ctx.fill();
 
-            const reachMeters = this.player.pos.z < 2.75 ? 1.95 : 1.65;
-            const reachRx = (reachMeters / BWF.DOUBLES_WIDTH) * cw;
-            const reachRy = (reachMeters / BWF.LENGTH) * ch;
+            // Hiển thị đúng vùng tầm vợt vươn dài phía trước mặt (hình elip chuẩn theo hitbox thực tế)
+            const reachFrontM = this.player.pos.z < 2.85 ? 2.85 : 2.72;
+            const reachSideM = this.player.pos.z < 2.85 ? 2.48 : 2.28;
+            const reachRx = (reachSideM / BWF.DOUBLES_WIDTH) * cw;
+            const reachRy = (reachFrontM / BWF.LENGTH) * ch;
             ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
             ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
             ctx.lineWidth = 1.2;
             ctx.beginPath();
-            ctx.ellipse(px, py, reachRx, reachRy, 0, Math.PI, Math.PI * 2);
+            ctx.moveTo(px, py);
+            ctx.ellipse(px, py, reachRx, reachRy, 0, Math.PI * 0.88, Math.PI * 2.12);
             ctx.closePath();
             ctx.fill();
             ctx.stroke();
