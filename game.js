@@ -4450,6 +4450,7 @@
             obj.updateMatrixWorld(true);
             const box = new THREE.Box3();
             const v = new THREE.Vector3();
+            const xs = [], ys = [], zs = [];
             obj.traverseVisible((node) => {
                 if (!node.isMesh || !node.geometry || !node.geometry.attributes.position) return;
                 // Bỏ qua vợt gắn trên tay model
@@ -4464,10 +4465,17 @@
                     if (skinned) node.boneTransform(i, v);
                     v.applyMatrix4(node.matrixWorld);
                     if (toLocal) v.applyMatrix4(toLocal);
-                    box.expandByPoint(v);
+                    xs.push(v.x); ys.push(v.y); zs.push(v.z);
                 }
             });
-            return box.isEmpty() ? box.setFromObject(obj) : box;
+            if (!xs.length) return box.setFromObject(obj);
+            // Bỏ 0.5% điểm xa nhất mỗi phía: điểm rác, mặt sàn thừa... không làm model bị thu nhỏ
+            [xs, ys, zs].forEach((arr) => arr.sort((a, b) => a - b));
+            const cut = Math.floor(xs.length * 0.005);
+            const last = xs.length - 1 - cut;
+            box.min.set(xs[cut], ys[cut], zs[cut]);
+            box.max.set(xs[last], ys[last], zs[last]);
+            return box;
         },
 
         // Tự động chỉnh cỡ: đo model đúng như đang hiển thị (kể cả khi animation đổi tỉ lệ)
@@ -4486,7 +4494,7 @@
             const targetH = cfg.height || 1.72;
             const factor = Math.min(
                 targetH / Math.max(1e-6, size.y),
-                targetH * 1.3 / Math.max(1e-6, size.x, size.z)
+                targetH * 2.2 / Math.max(1e-6, size.x, size.z)
             );
             // Lệch ít (do tư thế) thì giữ nguyên để model không giật
             if (!isFinite(factor) || (factor > 0.85 && factor < 1.2)) return;
@@ -4522,7 +4530,7 @@
             fitBox.getSize(size);
             const targetH = cfg.height || 1.72;
             // Giới hạn cả chiều cao lẫn bề ngang/chiều dài (cho model 4 chân, có cánh, đuôi dài...)
-            const maxSpread = targetH * 1.3;
+            const maxSpread = targetH * 2.2;
             const scale = Math.min(
                 targetH / Math.max(1e-6, size.y),
                 maxSpread / Math.max(1e-6, size.x, size.z)
