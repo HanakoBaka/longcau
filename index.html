@@ -317,23 +317,23 @@
 
             <!-- 3 thẻ chính giúp xem trực quan đúng đối tượng -->
             <div class="locker-tabs" id="locker-tabs">
-                <button type="button" class="locker-tab-btn active" data-ltab="character">👤 Nhân vật</button>
-                <button type="button" class="locker-tab-btn" data-ltab="racket">🏸 Vợt &amp; Tay</button>
+                <button type="button" class="locker-tab-btn active" data-ltab="player">👤 Người chơi</button>
+                <button type="button" class="locker-tab-btn" data-ltab="ai">🤖 AI</button>
                 <button type="button" class="locker-tab-btn" data-ltab="court">🏟 Sân đấu</button>
             </div>
 
             <div class="locker-scroll-body">
-                <!-- TAB 1: NHÂN VẬT AI & NGƯỜI CHƠI -->
-                <div class="locker-pane active" id="locker-pane-character">
-                    <div class="lk-preview-card" id="lk-card-athlete">
-                        <div class="lk-preview-art" id="lk-svg-athlete"></div>
+                <!-- TAB 1: NGƯỜI CHƠI (NHÂN VẬT, ÁO ĐẤU & VỢT FPV) -->
+                <div class="locker-pane active" id="locker-pane-player">
+                    <div class="lk-preview-card" id="lk-card-player">
+                        <div class="lk-preview-art" id="lk-svg-player"></div>
                         <div class="lk-preview-meta">
-                            <div class="lk-preview-title" id="lk-ath-title">VĐV Nam • #01</div>
+                            <div class="lk-preview-title" id="lk-pl-title">Tay vợt của bạn • Nam</div>
                             <div class="lk-meta-line">
-                                <span class="lk-meta-dot" id="lk-ath-shirt-dot"></span>
-                                <span id="lk-ath-shirt-name">Áo đấu: Đỏ Cam</span>
+                                <span class="lk-meta-dot" id="lk-pl-shirt-dot"></span>
+                                <span id="lk-pl-shirt-name">Áo đấu: Xanh Thiên</span>
                             </div>
-                            <div class="lk-meta-line" id="lk-ath-model-note" style="color:#8393a6;">Nhân vật mặc định 3D</div>
+                            <div class="lk-meta-line" id="lk-pl-model-note" style="color:#8393a6;">Model 3D Online + FPV</div>
                         </div>
                     </div>
 
@@ -348,10 +348,129 @@
                         </div>
                     </div>
 
+                    <div class="setting-group">
+                        <div class="setting-header">
+                            <span>Màu áo đấu của bạn</span>
+                            <span class="lk-selected-tag" id="tag-player-shirt">Xanh Thiên</span>
+                        </div>
+                        <div class="swatch-row" id="swatch-player"></div>
+                    </div>
+
                     <div class="locker-divider"></div>
 
+                    <div class="lk-preview-card" id="lk-card-racket">
+                        <div class="lk-preview-art" id="lk-svg-racket"></div>
+                        <div class="lk-preview-meta">
+                            <div class="lk-preview-title">Bộ Vợt Thi Đấu</div>
+                            <div class="lk-meta-line">
+                                <span class="lk-meta-dot" id="lk-rk-frame-dot"></span>
+                                <span id="lk-rk-frame-name">Khung: Trắng Ngọc</span>
+                            </div>
+                            <div class="lk-meta-line">
+                                <span class="lk-meta-dot" id="lk-rk-str-dot"></span>
+                                <span id="lk-rk-str-name">Dây cước: Vàng Chanh</span>
+                            </div>
+                            <div class="lk-meta-line">
+                                <span class="lk-meta-dot" id="lk-rk-wrist-dot"></span>
+                                <span id="lk-rk-wrist-name">Cổ tay: Xanh Thiên</span>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="setting-group">
-                        <div class="setting-header"><span>Nhân vật đối thủ AI</span></div>
+                        <div class="setting-header">
+                            <span>Màu vợt (Khung vợt)</span>
+                            <span class="lk-selected-tag" id="tag-racket">Trắng Ngọc</span>
+                        </div>
+                        <div class="swatch-row" id="swatch-racket"></div>
+                    </div>
+
+                    <div class="setting-group">
+                        <div class="setting-header">
+                            <span>Màu dây cước</span>
+                            <span class="lk-selected-tag" id="tag-string">Vàng Chanh</span>
+                        </div>
+                        <div class="swatch-row" id="swatch-string"></div>
+                    </div>
+
+                    <div class="setting-group">
+                        <div class="setting-header">
+                            <span>Màu băng cổ tay</span>
+                            <span class="lk-selected-tag" id="tag-wristband">Xanh Thiên</span>
+                        </div>
+                        <div class="swatch-row" id="swatch-wristband"></div>
+                    </div>
+
+                    <div class="locker-divider"></div>
+
+                    <div class="custom-model-box">
+                        <div class="setting-header">
+                            <span>Mô hình Người chơi tùy chỉnh (.FBX / .GLB)</span>
+                            <span class="setting-val" style="color:#6ab5d9; font-size:11px;">Auto-Kit + Rig</span>
+                        </div>
+                        <div class="custom-model-status" id="custom-player-status">
+                            Đang dùng nhân vật mặc định. Chọn <b>base_mesh.fbx</b> (hoặc .glb/.gltf) — game sẽ <b>tự phối đồ cầu lông</b> &amp; <b>tự điều khiển khung xương</b> đánh cầu!
+                        </div>
+                        <!-- Input ẩn chọn mô hình 3D và ảnh texture rời -->
+                        <input type="file" id="input-player-model" accept=".fbx,.glb,.gltf" style="display:none;">
+                        <input type="file" id="input-player-tex" accept=".png,.jpg,.jpeg,.webp" style="display:none;">
+                        <div class="btn-row">
+                            <button type="button" class="btn-mini accent" id="btn-player-upload">📂 Chọn .FBX / .GLB</button>
+                            <button type="button" class="btn-mini" id="btn-player-tex">🖼 Gắn Texture</button>
+                            <button type="button" class="btn-mini" id="btn-player-reset" style="flex:0.65;">↺ Mặc định</button>
+                        </div>
+                        <div id="custom-player-controls" style="display:none; flex-direction:column; gap:8px;">
+                            <div class="setting-group">
+                                <div class="setting-header">
+                                    <span>Chiều cao Người chơi</span>
+                                    <span class="setting-val" id="val-player-height">1.72m</span>
+                                </div>
+                                <input type="range" id="range-player-height" min="1.45" max="2.05" step="0.02" value="1.72">
+                            </div>
+                            <div class="setting-group">
+                                <div class="setting-header"><span>Xoay hướng mặt Người chơi</span></div>
+                                <div class="choice-row" id="choice-player-rot">
+                                    <button type="button" class="choice-pill active" data-rot="0">0°</button>
+                                    <button type="button" class="choice-pill" data-rot="90">90°</button>
+                                    <button type="button" class="choice-pill" data-rot="180">180°</button>
+                                    <button type="button" class="choice-pill" data-rot="270">270°</button>
+                                </div>
+                            </div>
+                            <div class="setting-group">
+                                <div class="setting-header"><span>Chế độ màu &amp; trang phục</span></div>
+                                <div class="choice-row" id="choice-player-colormode">
+                                    <button type="button" class="choice-pill active" data-cmode="auto_kit">👕 Tự phối đồ</button>
+                                    <button type="button" class="choice-pill" data-cmode="original">Giữ gốc</button>
+                                    <button type="button" class="choice-pill" data-cmode="tint">Phủ màu áo</button>
+                                </div>
+                            </div>
+                            <div class="btn-row">
+                                <button type="button" class="btn-mini smash-btn" id="btn-player-test-smash">🏸 Thử đập Smash</button>
+                                <button type="button" class="btn-mini" id="btn-player-test-run">🏃 Bật/tắt chạy thử</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 2: AI (ĐỐI THỦ & MÔ HÌNH TÙY CHỈNH) -->
+                <div class="locker-pane" id="locker-pane-ai">
+                    <div class="lk-preview-card" id="lk-card-athlete">
+                        <div class="lk-preview-art" id="lk-svg-athlete"></div>
+                        <div class="lk-preview-meta">
+                            <div class="lk-preview-title" id="lk-ath-title">VĐV Nam • #01</div>
+                            <div class="lk-meta-line">
+                                <span class="lk-meta-dot" id="lk-ath-shirt-dot"></span>
+                                <span id="lk-ath-shirt-name">Áo đấu: Đỏ Cam</span>
+                            </div>
+                            <div class="lk-meta-line" id="lk-ath-model-note" style="color:#8393a6;">Nhân vật mặc định 3D</div>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <div class="setting-header">
+                            <span>Nhân vật đối thủ AI</span>
+                            <span class="lk-selected-tag" id="tag-ai-gender">Nam</span>
+                        </div>
                         <div class="choice-row" id="choice-ai-gender">
                             <button type="button" class="choice-pill active" data-aigender="male">👨 AI Nam</button>
                             <button type="button" class="choice-pill" data-aigender="female">👩 AI Nữ</button>
@@ -364,6 +483,51 @@
                             <span class="lk-selected-tag" id="tag-ai-shirt">Đỏ Cam</span>
                         </div>
                         <div class="swatch-row" id="swatch-ai"></div>
+                    </div>
+
+                    <div class="locker-divider"></div>
+
+                    <div class="lk-preview-card" id="lk-card-ai-racket">
+                        <div class="lk-preview-art" id="lk-svg-ai-racket"></div>
+                        <div class="lk-preview-meta">
+                            <div class="lk-preview-title">Bộ Vợt Thi Đấu AI</div>
+                            <div class="lk-meta-line">
+                                <span class="lk-meta-dot" id="lk-ai-rk-frame-dot"></span>
+                                <span id="lk-ai-rk-frame-name">Khung: Trắng Ngọc</span>
+                            </div>
+                            <div class="lk-meta-line">
+                                <span class="lk-meta-dot" id="lk-ai-rk-str-dot"></span>
+                                <span id="lk-ai-rk-str-name">Dây cước: Vàng Chanh</span>
+                            </div>
+                            <div class="lk-meta-line">
+                                <span class="lk-meta-dot" id="lk-ai-rk-wrist-dot"></span>
+                                <span id="lk-ai-rk-wrist-name">Cổ tay: Đỏ Cam</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <div class="setting-header">
+                            <span>Màu vợt AI (Khung vợt)</span>
+                            <span class="lk-selected-tag" id="tag-ai-racket">Trắng Ngọc</span>
+                        </div>
+                        <div class="swatch-row" id="swatch-ai-racket"></div>
+                    </div>
+
+                    <div class="setting-group">
+                        <div class="setting-header">
+                            <span>Màu dây cước AI</span>
+                            <span class="lk-selected-tag" id="tag-ai-string">Vàng Chanh</span>
+                        </div>
+                        <div class="swatch-row" id="swatch-ai-string"></div>
+                    </div>
+
+                    <div class="setting-group">
+                        <div class="setting-header">
+                            <span>Màu băng cổ tay AI</span>
+                            <span class="lk-selected-tag" id="tag-ai-wristband">Đỏ Cam</span>
+                        </div>
+                        <div class="swatch-row" id="swatch-ai-wristband"></div>
                     </div>
 
                     <div class="locker-divider"></div>
@@ -414,52 +578,6 @@
                                 <button type="button" class="btn-mini" id="btn-ai-test-run">🏃 Bật/tắt chạy thử</button>
                             </div>
                         </div>
-                    </div>
-                </div>
-
-                <!-- TAB 2: VỢT & BĂNG CỔ TAY FPV -->
-                <div class="locker-pane" id="locker-pane-racket">
-                    <div class="lk-preview-card" id="lk-card-racket">
-                        <div class="lk-preview-art" id="lk-svg-racket"></div>
-                        <div class="lk-preview-meta">
-                            <div class="lk-preview-title">Bộ Vợt Thi Đấu</div>
-                            <div class="lk-meta-line">
-                                <span class="lk-meta-dot" id="lk-rk-frame-dot"></span>
-                                <span id="lk-rk-frame-name">Khung: Trắng Ngọc</span>
-                            </div>
-                            <div class="lk-meta-line">
-                                <span class="lk-meta-dot" id="lk-rk-str-dot"></span>
-                                <span id="lk-rk-str-name">Dây cước: Vàng Chanh</span>
-                            </div>
-                            <div class="lk-meta-line">
-                                <span class="lk-meta-dot" id="lk-rk-wrist-dot"></span>
-                                <span id="lk-rk-wrist-name">Cổ tay: Xanh Thiên</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="setting-group">
-                        <div class="setting-header">
-                            <span>Màu vợt (Khung vợt)</span>
-                            <span class="lk-selected-tag" id="tag-racket">Trắng Ngọc</span>
-                        </div>
-                        <div class="swatch-row" id="swatch-racket"></div>
-                    </div>
-
-                    <div class="setting-group">
-                        <div class="setting-header">
-                            <span>Màu dây cước</span>
-                            <span class="lk-selected-tag" id="tag-string">Vàng Chanh</span>
-                        </div>
-                        <div class="swatch-row" id="swatch-string"></div>
-                    </div>
-
-                    <div class="setting-group">
-                        <div class="setting-header">
-                            <span>Màu băng cổ tay</span>
-                            <span class="lk-selected-tag" id="tag-wristband">Xanh Thiên</span>
-                        </div>
-                        <div class="swatch-row" id="swatch-wristband"></div>
                     </div>
                 </div>
 
@@ -519,8 +637,9 @@
 
             <div class="lk-stage-bottom">
                 <div class="lk-toolbar" id="locker-toolbar">
-                    <button type="button" class="lk-tool-btn active" data-focus="character">👤 Nhân vật</button>
+                    <button type="button" class="lk-tool-btn active" data-focus="player">👤 Người chơi</button>
                     <button type="button" class="lk-tool-btn" data-focus="racket">🏸 Vợt &amp; Tay</button>
+                    <button type="button" class="lk-tool-btn" data-focus="ai">🤖 AI</button>
                     <button type="button" class="lk-tool-btn" data-focus="court">🏟 Toàn cảnh</button>
                     <span class="lk-tool-sep"></span>
                     <button type="button" class="lk-tool-btn active" id="lk-pose-idle" title="Tư thế đứng chờ">Chờ</button>

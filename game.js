@@ -47,6 +47,14 @@
             { id: 'obsidian',name: 'Đen Thể Thao', hex: 0x1d2734 },
             { id: 'white',   name: 'Trắng Tinh',   hex: 0xced6de }
         ],
+        playerShirt: [
+            { id: 'sky',    name: 'Xanh Thiên',    hex: 0x2d87b3 },
+            { id: 'mint',   name: 'Xanh Bạc Hà',   hex: 0x188562 },
+            { id: 'cobalt', name: 'Xanh Cobalt',   hex: 0x3164ad },
+            { id: 'coral',  name: 'Đỏ Cam',        hex: 0xbd4b4b },
+            { id: 'violet', name: 'Tím Than',      hex: 0x674bad },
+            { id: 'amber',  name: 'Vàng Nghệ',     hex: 0xbd7b1e }
+        ],
         aiShirt: [
             { id: 'coral',  name: 'Đỏ Cam',        hex: 0xbd4b4b },
             { id: 'cobalt', name: 'Xanh Cobalt',   hex: 0x3164ad },
@@ -54,6 +62,14 @@
             { id: 'amber',  name: 'Vàng Nghệ',     hex: 0xbd7b1e },
             { id: 'mint',   name: 'Xanh Bạc Hà',   hex: 0x188562 }
         ]
+    };
+
+    const findShirtPalette = (id, preferPlayer = false) => {
+        const primary = preferPlayer ? PALETTES.playerShirt : PALETTES.aiShirt;
+        const secondary = preferPlayer ? PALETTES.aiShirt : PALETTES.playerShirt;
+        return primary.find((s) => s.id === id)
+            || secondary.find((s) => s.id === id)
+            || primary[0];
     };
 
     const DEFAULT_KEYBINDS = {
@@ -100,11 +116,20 @@
                     venue: 'indoor',
                     court: 'emerald',
                     playerGender: 'male',
+                    playerShirt: 'sky',
                     racket: 'pearl',
                     strings: 'neon',
                     wristband: 'sky',
+                    playerCustom: {
+                        rotY: 0,
+                        height: 1.72,
+                        colorMode: 'auto_kit'
+                    },
                     aiGender: 'male',
                     aiShirt: 'coral',
+                    aiRacket: 'pearl',
+                    aiStrings: 'neon',
+                    aiWristband: 'coral',
                     aiCustom: {
                         rotY: 0,
                         height: 1.72,
@@ -137,6 +162,10 @@
                     ...parsed,
                     cosmetics: {
                         ...mergedCosmetics,
+                        playerCustom: {
+                            ...base.cosmetics.playerCustom,
+                            ...((parsed.cosmetics && parsed.cosmetics.playerCustom) || {})
+                        },
                         aiCustom: {
                             ...base.cosmetics.aiCustom,
                             ...((parsed.cosmetics && parsed.cosmetics.aiCustom) || {})
@@ -1099,13 +1128,31 @@
         aiCustomLoadedObj: null,
         aiCustomMeta: null,
         aiCustomMeshes: [],
+        aiCustomOrigMaterials: null,
+        aiCustomBaseBox: null,
         aiCustomTexture: null,
         aiCustomMixer: null,
+        aiCustomActions: null,
+        aiCustomActiveAction: null,
+        aiCustomActiveState: 'idle',
+        aiCustomRigInfo: null,
+        aiCustomPoseState: null,
+        aiCustomLastSwingTimer: 0,
         aiHasPlayingClip: false,
         aiRig: null,
+        aiCustomRacketPivot: null,
+        aiCustomRacketFrameMat: null,
+        aiCustomRacketStringMat: null,
+        aiCustomRacketAttachMode: 'none', // 'hand' | 'forearm' | 'root' | 'none'
+        _aiCustomRArmDrop: null,
+        _activeCustomSlot: 'ai',
+        _customSlotStore: null,
 
         lockerPreviewSmashTimer: 0,
+        lockerPreviewSmashDur: 0.72,
+        lockerPreviewSwingKind: 'smash',
         lockerPreviewRun: false,
+        lockerPreviewTarget: null, // null | 'player' | 'ai'
         activeOpponentOverride: null,
         extraActors: {},
         _extraShadowTex: null,
@@ -1152,6 +1199,8 @@
             this._tmpQ4 = new THREE.Quaternion();
             this._tmpS = new THREE.Vector3();
             this._tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+            this._tmpM1 = new THREE.Matrix4();
+            this._tmpM2 = new THREE.Matrix4();
 
             this.renderer = new THREE.WebGLRenderer({
                 canvas,
@@ -2196,8 +2245,9 @@
                 roughness: 0.62,
                 metalness: 0.01
             });
+            const plShirtPal = findShirtPalette(cosmetics.playerShirt, true);
             this.playerSleeveMat = new THREE.MeshStandardMaterial({
-                color: 0x168761,
+                color: plShirtPal.hex,
                 roughness: 0.84,
                 metalness: 0.02
             });
@@ -2340,8 +2390,14 @@
                 this.envMapIndoor,
                 this.envMapOutdoor
             ].forEach((t) => { if (t) keep.add(t); });
-            if (!includeCustomTex && this.aiCustomTexture) {
-                keep.add(this.aiCustomTexture);
+            if (!includeCustomTex) {
+                if (this.aiCustomTexture) keep.add(this.aiCustomTexture);
+                if (this._customSlotStore) {
+                    ['ai', 'player'].forEach((k) => {
+                        const st = this._customSlotStore[k];
+                        if (st && st.aiCustomTexture) keep.add(st.aiCustomTexture);
+                    });
+                }
             }
             return keep;
         },
@@ -2420,15 +2476,19 @@
                 this.aiShirtMat = null;
             }
 
+            const isPlayerPreview = !this.activeOpponentOverride && this.lockerPreviewTarget === 'player';
             const gender = (this.activeOpponentOverride && this.activeOpponentOverride.gender)
                 ? this.activeOpponentOverride.gender
-                : (cosmetics.aiGender || 'male');
+                : (isPlayerPreview ? (cosmetics.playerGender || 'male') : (cosmetics.aiGender || 'male'));
             const shirtId = (this.activeOpponentOverride && this.activeOpponentOverride.shirt)
                 ? this.activeOpponentOverride.shirt
-                : (cosmetics.aiShirt || 'coral');
+                : (isPlayerPreview ? (cosmetics.playerShirt || 'sky') : (cosmetics.aiShirt || 'coral'));
             const isFemale = gender === 'female';
 
-            const shirtPal = PALETTES.aiShirt.find((s) => s.id === shirtId) || PALETTES.aiShirt[0];
+            const shirtPal = findShirtPalette(shirtId, isPlayerPreview);
+            const rkPal = PALETTES.racket.find((p) => p.id === (isPlayerPreview ? cosmetics.racket : cosmetics.aiRacket)) || PALETTES.racket[0];
+            const stPal = PALETTES.strings.find((p) => p.id === (isPlayerPreview ? cosmetics.strings : cosmetics.aiStrings)) || PALETTES.strings[0];
+            const wbPal = PALETTES.wristband.find((p) => p.id === (isPlayerPreview ? cosmetics.wristband : cosmetics.aiWristband)) || PALETTES.wristband[0];
             const jerseyTex = TextureModule.createJerseyTexture(shirtPal.hex, isFemale);
 
             this.aiShirtMat = new THREE.MeshStandardMaterial({
@@ -2598,7 +2658,10 @@
                 forearm.castShadow = true;
                 elbow.add(forearm);
 
-                const wristBand = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.055, 10), headbandMat);
+                const wristBandMat = (!this.activeOpponentOverride && withRacket)
+                    ? new THREE.MeshStandardMaterial({ color: wbPal.hex, roughness: 0.90, metalness: 0.02 })
+                    : headbandMat;
+                const wristBand = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.055, 10), wristBandMat);
                 wristBand.position.y = -0.24;
                 elbow.add(wristBand);
 
@@ -2621,7 +2684,11 @@
                     shaft.position.y = 0.26;
                     racketPivot.add(shaft);
 
-                    const frameMat = new THREE.MeshStandardMaterial({ color: shirtPal.hex, roughness: 0.36, metalness: 0.42 });
+                    const frameMat = new THREE.MeshStandardMaterial({
+                        color: this.activeOpponentOverride ? shirtPal.hex : rkPal.hex,
+                        roughness: 0.36,
+                        metalness: isPlayerPreview ? 0.36 : 0.42
+                    });
                     const rim = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.008, 10, 24), frameMat);
                     rim.scale.set(0.84, 1.15, 1.0);
                     rim.position.y = 0.52;
@@ -2630,7 +2697,7 @@
                     const strMesh = new THREE.Mesh(
                         new THREE.CircleGeometry(0.109, 20),
                         new THREE.MeshBasicMaterial({
-                            map: TextureModule.createStringBedTexture(0xcbd5df),
+                            map: TextureModule.createStringBedTexture(this.activeOpponentOverride ? 0xcbd5df : stPal.hex),
                             transparent: true,
                             opacity: 0.70,
                             side: THREE.DoubleSide,
@@ -2685,11 +2752,19 @@
             if (this.playerSkinMat) {
                 this.playerSkinMat.color.setHex(cosmetics.playerGender === 'female' ? 0xe0ba9f : 0xd4a98b);
             }
+            if (this.playerSleeveMat) {
+                const plShirtPal = findShirtPalette(cosmetics.playerShirt, true);
+                this.playerSleeveMat.color.setHex(plShirtPal.hex);
+            }
+
+            const isPlayerPreview = !this.activeOpponentOverride && this.lockerPreviewTarget === 'player';
+            const desiredSlot = isPlayerPreview ? 'player' : 'ai';
+            this._useCustomSlot(desiredSlot);
 
             this._rebuildAI(cosmetics);
 
             if (this.aiCustomRoot && !this.activeOpponentOverride) {
-                this.updateCustomAIAppearance(cosmetics);
+                this.updateCustomModelAppearance(desiredSlot, cosmetics);
                 this.aiCustomRoot.visible = true;
             } else if (this.aiCustomRoot) {
                 this.aiCustomRoot.visible = false;
@@ -2896,9 +2971,31 @@
             if (!this.aiGroup) return;
             const px = isLockerPreview ? 0 : aiState.x;
             const pz = isLockerPreview ? -0.8 : aiState.z;
-            const jumpY = isLockerPreview && this.lockerPreviewSmashTimer > 0
-                ? Math.sin(Math.min(1, this.lockerPreviewSmashTimer / 0.55) * Math.PI) * 0.52
-                : (aiState.jumpY || 0);
+
+            const activeSmash = isLockerPreview ? this.lockerPreviewSmashTimer : (aiState.swingTimer || 0);
+            const activeDur = isLockerPreview
+                ? Math.max(0.25, this.lockerPreviewSmashDur || 0.72)
+                : Math.max(0.20, aiState.swingDur || (this._isSmashSwingKind(aiState.swingKind) ? 0.52 : 0.30));
+            const activeKind = isLockerPreview
+                ? (this.lockerPreviewSwingKind || 'smash')
+                : (aiState.swingKind || (activeSmash > 0 ? 'clear' : 'ready'));
+            const isSmashSwing = activeSmash > 0 && this._isSmashSwingKind(activeKind);
+
+            let jumpY = aiState.jumpY || 0;
+            if (isLockerPreview) {
+                if (this.lockerPreviewSmashTimer > 0 && isSmashSwing) {
+                    const p = 1 - Math.max(0, Math.min(1, this.lockerPreviewSmashTimer / activeDur));
+                    // 0..0.16: lấy đà khuỵu gối; 0.16..0.82: bật nhảy trên không; 0.82..1.0: tiếp đất nhún gối
+                    if (p > 0.16 && p < 0.82) {
+                        const airP = (p - 0.16) / 0.66;
+                        jumpY = Math.sin(airP * Math.PI) * 0.56;
+                    } else {
+                        jumpY = 0;
+                    }
+                } else {
+                    jumpY = 0;
+                }
+            }
 
             this.aiGroup.position.set(px, jumpY, pz);
             if (!isLockerPreview) {
@@ -2919,7 +3016,6 @@
                 this.aiStridePhase += dt * (4.5 + speed * 1.45);
             }
 
-            const activeSmash = isLockerPreview ? this.lockerPreviewSmashTimer : (aiState.swingTimer || 0);
             if (isLockerPreview && this.lockerPreviewSmashTimer > 0) {
                 this.lockerPreviewSmashTimer = Math.max(0, this.lockerPreviewSmashTimer - dt);
             }
@@ -2930,18 +3026,34 @@
                 const runAmp = Math.min(1, speed / 4.2);
 
                 if (activeSmash > 0) {
-                    const dur = isLockerPreview ? 0.55 : 0.34;
-                    const p = 1 - Math.max(0, Math.min(1, activeSmash / dur));
-                    torso.rotation.x = -0.22 + p * 0.46;
-                    torso.rotation.y = -0.35 + p * 0.65;
-                    rightArm.shoulder.rotation.x = -2.85 + p * 2.55;
-                    rightArm.shoulder.rotation.z = -0.35 + p * 0.28;
-                    rightArm.elbow.rotation.x = -0.45 + p * 0.35;
-                    leftArm.shoulder.rotation.x = -0.65 + p * 0.55;
-                    leftLeg.hip.rotation.x = 0.28;
-                    rightLeg.hip.rotation.x = -0.22;
-                    leftLeg.knee.rotation.x = 0.35;
-                    rightLeg.knee.rotation.x = 0.22;
+                    const p = 1 - Math.max(0, Math.min(1, activeSmash / activeDur));
+                    if (isSmashSwing) {
+                        const dip = p < 0.16 ? Math.sin((p / 0.16) * Math.PI) * 0.12 : (p > 0.82 ? Math.sin(((p - 0.82) / 0.18) * Math.PI) * 0.10 : 0);
+                        hipGroup.position.y = 0.92 - dip;
+                        const whip = p < 0.48 ? 0 : Math.min(1, (p - 0.48) / 0.22);
+                        torso.rotation.x = -0.28 + whip * 0.58;
+                        torso.rotation.y = -0.44 + whip * 0.82;
+                        rightArm.shoulder.rotation.x = -3.15 + whip * 2.85;
+                        rightArm.shoulder.rotation.z = -0.38 + whip * 0.48;
+                        rightArm.elbow.rotation.x = -0.78 + whip * 0.62;
+                        leftArm.shoulder.rotation.x = -1.65 + whip * 1.35;
+                        leftLeg.hip.rotation.x = p > 0.16 && p < 0.82 ? 0.42 : 0.22;
+                        rightLeg.hip.rotation.x = p > 0.16 && p < 0.82 ? 0.34 : -0.18;
+                        leftLeg.knee.rotation.x = p > 0.16 && p < 0.82 ? 0.82 : 0.32;
+                        rightLeg.knee.rotation.x = p > 0.16 && p < 0.82 ? 0.68 : 0.22;
+                    } else {
+                        hipGroup.position.y = 0.92;
+                        torso.rotation.x = -0.18 + p * 0.40;
+                        torso.rotation.y = -0.32 + p * 0.58;
+                        rightArm.shoulder.rotation.x = -2.45 + p * 2.15;
+                        rightArm.shoulder.rotation.z = -0.32 + p * 0.26;
+                        rightArm.elbow.rotation.x = -0.48 + p * 0.34;
+                        leftArm.shoulder.rotation.x = -0.62 + p * 0.50;
+                        leftLeg.hip.rotation.x = 0.24;
+                        rightLeg.hip.rotation.x = -0.20;
+                        leftLeg.knee.rotation.x = 0.32;
+                        rightLeg.knee.rotation.x = 0.20;
+                    }
                 } else if (runAmp > 0.08) {
                     const s = Math.sin(this.aiStridePhase);
                     const c = Math.cos(this.aiStridePhase);
@@ -2974,58 +3086,866 @@
                 }
             }
 
-            // Hoạt ảnh cho mô hình tùy chỉnh (.FBX / .GLB) nếu có gắn
+            // Hoạt ảnh cho mô hình tùy chỉnh (.FBX / .GLB / .GLTF)
             if (this.aiCustomRoot && this.aiCustomRoot.visible) {
-                if (this.aiCustomMixer) {
-                    this.aiCustomMixer.update(dt * (runScale(speed)));
-                }
-                if (this.aiRig && !this.aiHasPlayingClip) {
-                    this._animateCustomRigBones(dt, speed, activeSmash, isLockerPreview ? 0.55 : 0.34);
-                }
-            }
+                const desiredState = activeSmash > 0
+                    ? (isSmashSwing ? 'smash' : 'swing')
+                    : (speed > 0.35 ? 'run' : 'idle');
+                const swingJustStarted = activeSmash > 0 && this.aiCustomLastSwingTimer <= 0.001;
+                this.aiCustomLastSwingTimer = activeSmash;
 
-            function runScale(spd) {
-                return spd > 0.25 ? Math.min(1.6, 0.7 + spd * 0.2) : 0.65;
+                const useClip = this._selectCustomAIAction(desiredState, swingJustStarted, speed, activeDur);
+                if (useClip && this.aiCustomMixer) {
+                    const rate = desiredState === 'run'
+                        ? Math.min(1.65, 0.72 + speed * 0.21)
+                        : (desiredState === 'idle' ? 0.95 : 1.0);
+                    this.aiCustomMixer.update(dt * rate);
+                    this.aiHasPlayingClip = true;
+                } else {
+                    this.aiHasPlayingClip = false;
+                    if (this.aiRig) {
+                        this._animateCustomRigBones(dt, speed, activeSmash, activeDur, activeKind, jumpY);
+                    }
+                }
             }
         },
 
-        _animateCustomRigBones(dt, speed, swingTimer, swingDur) {
+        _isSmashSwingKind(kind) {
+            return kind === 'smash' || kind === 'jump_smash' || kind === 'net_kill';
+        },
+
+        _selectCustomAIAction(desiredState, swingJustStarted, speed, swingDur) {
+            if (!this.aiCustomMixer || !this.aiCustomActions) return false;
+            const actions = this.aiCustomActions;
+            const hasRig = !!this.aiRig;
+
+            // Chọn clip đúng trạng thái nếu model có; nếu model có xương và thiếu clip cho trạng thái đó -> dùng procedural
+            let chosen = null;
+            if (desiredState === 'smash') {
+                chosen = actions.smash[0] || (!hasRig ? (actions.swing[0] || actions.other[0]) : null);
+            } else if (desiredState === 'swing') {
+                chosen = actions.swing[0] || (!hasRig ? actions.other[0] : null);
+            } else if (desiredState === 'run') {
+                chosen = actions.run[0] || (!hasRig ? actions.other[0] : null);
+            } else {
+                chosen = actions.idle[0] || (!hasRig ? actions.other[0] : null);
+            }
+
+            if (!chosen) {
+                if (this.aiCustomActiveAction) {
+                    this.aiCustomActiveAction.stop();
+                    this.aiCustomActiveAction.enabled = false;
+                    this.aiCustomActiveAction = null;
+                }
+                this.aiCustomActiveState = 'procedural_' + desiredState;
+                return false;
+            }
+
+            const prev = this.aiCustomActiveAction;
+            if (prev !== chosen || (swingJustStarted && (desiredState === 'smash' || desiredState === 'swing'))) {
+                if (prev && prev !== chosen) {
+                    prev.fadeOut(0.14);
+                }
+                chosen.enabled = true;
+                chosen.setEffectiveWeight(1);
+                if (desiredState === 'smash' || desiredState === 'swing') {
+                    const clipDur = Math.max(0.05, chosen.getClip().duration || 0.5);
+                    chosen.setLoop(THREE.LoopOnce, 1);
+                    chosen.clampWhenFinished = true;
+                    chosen.setEffectiveTimeScale(Math.max(0.45, Math.min(2.8, clipDur / Math.max(0.22, swingDur))));
+                    chosen.reset();
+                } else {
+                    chosen.setLoop(THREE.LoopRepeat, Infinity);
+                    chosen.clampWhenFinished = false;
+                    chosen.setEffectiveTimeScale(1.0);
+                    if (prev !== chosen) chosen.reset();
+                }
+                if (prev && prev !== chosen) {
+                    chosen.crossFadeFrom(prev, 0.14, false);
+                }
+                chosen.play();
+                this.aiCustomActiveAction = chosen;
+            }
+            this.aiCustomActiveState = desiredState;
+            return true;
+        },
+
+        _ensureCustomPoseState() {
+            if (!this.aiCustomPoseState) {
+                this.aiCustomPoseState = {
+                    hipY: 0, hipRx: 0, hipRy: 0, hipRz: 0,
+                    spineRx: 0, spineRy: 0, spineRz: 0,
+                    chestRx: 0, chestRy: 0, chestRz: 0,
+                    neckRx: 0, neckRy: 0, neckRz: 0,
+                    headRx: 0, headRy: 0, headRz: 0,
+                    lShRx: 0, lShRy: 0, lShRz: 0,
+                    rShRx: 0, rShRy: 0, rShRz: 0,
+                    lArmRx: -0.22, lArmRy: 0, lArmRz: 0.14,
+                    lForeRx: -0.45, lForeRy: 0, lForeRz: 0,
+                    rArmRx: -0.35, rArmRy: 0, rArmRz: -0.16,
+                    rForeRx: -0.60, rForeRy: 0, rForeRz: 0,
+                    rHandRx: 0, rHandRy: 0, rHandRz: 0,
+                    lHandRx: 0, lHandRy: 0, lHandRz: 0,
+                    lThighRx: -0.10, lThighRy: 0, lThighRz: 0.04,
+                    rThighRx: 0.08, rThighRy: 0, rThighRz: -0.04,
+                    lKneeRx: 0.18, rKneeRx: 0.18,
+                    lFootRx: -0.06, rFootRx: -0.06
+                };
+            }
+            return this.aiCustomPoseState;
+        },
+
+        _refreshCustomRigAxes() {
             const rig = this.aiRig;
-            if (!rig) return;
-            const runAmp = Math.min(1, speed / 4.2);
-            const s = Math.sin(this.aiStridePhase);
-            const setRot = (key, rx, ry, rz) => {
-                const entry = rig[key];
+            if (!rig || !this.aiCustomRoot || !this.aiCustomLoadedObj) return;
+
+            // Tạm đưa mọi xương về tư thế nghỉ ban đầu để đo hướng chuẩn trong hệ tọa độ nhân vật (aiCustomRoot)
+            Object.values(rig).forEach((entry) => {
                 if (!entry || !entry.bone) return;
-                this._tmpEuler.set(rx, ry, rz, 'XYZ');
-                this._tmpQ1.setFromEuler(this._tmpEuler);
-                this._tmpQ2.copy(entry.rest).multiply(this._tmpQ1);
-                entry.bone.quaternion.slerp(this._tmpQ2, Math.min(1, dt * 14));
+                entry.bone.quaternion.copy(entry.restLocalQuat);
+                if (entry.restLocalPos) entry.bone.position.copy(entry.restLocalPos);
+            });
+            this.aiCustomRoot.updateMatrixWorld(true);
+
+            const rootWorldQuat = new THREE.Quaternion();
+            this.aiCustomRoot.getWorldQuaternion(rootWorldQuat);
+            const rootInvQuat = rootWorldQuat.clone().invert();
+            const rootInvMat = new THREE.Matrix4().copy(this.aiCustomRoot.matrixWorld).invert();
+
+            const getCharPos = (bone) => {
+                const wp = new THREE.Vector3();
+                bone.getWorldPosition(wp);
+                return wp.applyMatrix4(rootInvMat);
+            };
+            const getParentCharQuat = (bone) => {
+                const pq = new THREE.Quaternion();
+                if (bone.parent) {
+                    bone.parent.getWorldQuaternion(pq);
+                    pq.premultiply(rootInvQuat);
+                }
+                return pq;
             };
 
-            if (swingTimer > 0) {
-                const p = 1 - Math.max(0, Math.min(1, swingTimer / swingDur));
-                setRot('spine', -0.18 + p * 0.35, -0.25 + p * 0.45, 0);
-                setRot('rightUpperArm', -2.2 + p * 2.1, 0, -0.28);
-                setRot('rightForeArm', -0.35, 0, 0);
-            } else if (runAmp > 0.1) {
-                setRot('spine', 0.10 * runAmp, s * 0.10 * runAmp, 0);
-                setRot('leftUpLeg', s * 0.50 * runAmp, 0, 0);
-                setRot('rightUpLeg', -s * 0.50 * runAmp, 0, 0);
-                setRot('leftLeg', Math.max(0, -s) * 0.60 * runAmp, 0, 0);
-                setRot('rightLeg', Math.max(0, s) * 0.60 * runAmp, 0, 0);
-                setRot('leftUpperArm', -s * 0.38 * runAmp, 0, 0.15);
-                setRot('rightUpperArm', -0.35 + s * 0.22 * runAmp, 0, -0.18);
-            } else {
-                const br = Math.sin(performance.now() * 0.0025);
-                setRot('spine', 0.05 + br * 0.02, 0, 0);
-                setRot('leftUpLeg', -0.05, 0, 0);
-                setRot('rightUpLeg', 0.05, 0, 0);
-                setRot('leftLeg', 0.08, 0, 0);
-                setRot('rightLeg', 0.08, 0, 0);
-                setRot('leftUpperArm', -0.18, 0, 0.18);
-                setRot('rightUpperArm', -0.42, 0, -0.20);
+            const down = new THREE.Vector3(0, -1, 0);
+            const computeDropQuat = (fromBone, toBone, maxDeg) => {
+                if (!fromBone || !toBone) return new THREE.Quaternion();
+                const p0 = getCharPos(fromBone);
+                const p1 = getCharPos(toBone);
+                const dir = p1.sub(p0);
+                if (dir.lengthSq() < 1e-6) return new THREE.Quaternion();
+                dir.normalize();
+                const dot = Math.max(-1, Math.min(1, dir.dot(down)));
+                const angle = Math.acos(dot);
+                if (angle < 0.02 || angle > THREE.MathUtils.degToRad(maxDeg)) {
+                    return new THREE.Quaternion();
+                }
+                return new THREE.Quaternion().setFromUnitVectors(dir, down);
+            };
+
+            // Tự động đo độ hạ tay / chân từ tư thế nghỉ (hỗ trợ cả T-pose, A-pose và tay xuôi)
+            const lArmEnd = (rig.leftForeArm && rig.leftForeArm.bone) || (rig.leftHand && rig.leftHand.bone) || null;
+            const rArmEnd = (rig.rightForeArm && rig.rightForeArm.bone) || (rig.rightHand && rig.rightHand.bone) || null;
+            const lLegEnd = (rig.leftLeg && rig.leftLeg.bone) || (rig.leftFoot && rig.leftFoot.bone) || null;
+            const rLegEnd = (rig.rightLeg && rig.rightLeg.bone) || (rig.rightFoot && rig.rightFoot.bone) || null;
+
+            const lArmDrop = computeDropQuat(rig.leftUpperArm && rig.leftUpperArm.bone, lArmEnd, 130);
+            const rArmDrop = computeDropQuat(rig.rightUpperArm && rig.rightUpperArm.bone, rArmEnd, 130);
+            const lLegDrop = computeDropQuat(rig.leftUpLeg && rig.leftUpLeg.bone, lLegEnd, 38);
+            const rLegDrop = computeDropQuat(rig.rightUpLeg && rig.rightUpLeg.bone, rLegEnd, 38);
+
+            Object.keys(rig).forEach((key) => {
+                const entry = rig[key];
+                if (!entry || !entry.bone) return;
+                const pCharQuat = getParentCharQuat(entry.bone);
+                entry.parentCharQuat = pCharQuat;
+                entry.parentCharQuatInv = pCharQuat.clone().invert();
+                entry.dropQuat = new THREE.Quaternion();
+                entry.dropQuatInv = new THREE.Quaternion();
+                entry.isLimbChild = false;
+
+                if (key === 'leftUpperArm') {
+                    entry.dropQuat.copy(lArmDrop);
+                } else if (key === 'rightUpperArm') {
+                    entry.dropQuat.copy(rArmDrop);
+                } else if (key === 'leftForeArm' || key === 'leftHand') {
+                    entry.dropQuat.copy(lArmDrop);
+                    entry.dropQuatInv.copy(lArmDrop).invert();
+                    entry.isLimbChild = true;
+                } else if (key === 'rightForeArm' || key === 'rightHand') {
+                    entry.dropQuat.copy(rArmDrop);
+                    entry.dropQuatInv.copy(rArmDrop).invert();
+                    entry.isLimbChild = true;
+                } else if (key === 'leftUpLeg') {
+                    entry.dropQuat.copy(lLegDrop);
+                } else if (key === 'rightUpLeg') {
+                    entry.dropQuat.copy(rLegDrop);
+                } else if (key === 'leftLeg' || key === 'leftFoot') {
+                    entry.dropQuat.copy(lLegDrop);
+                    entry.dropQuatInv.copy(lLegDrop).invert();
+                    entry.isLimbChild = true;
+                } else if (key === 'rightLeg' || key === 'rightFoot') {
+                    entry.dropQuat.copy(rLegDrop);
+                    entry.dropQuatInv.copy(rLegDrop).invert();
+                    entry.isLimbChild = true;
+                }
+            });
+
+            // Tính vector dịch chuyển hông theo trục +Y của nhân vật sang tọa độ local của hips.parent
+            if (rig.hips && rig.hips.bone) {
+                const hipBone = rig.hips.bone;
+                const parent = hipBone.parent;
+                if (parent) {
+                    const p0 = new THREE.Vector3(0, 0, 0).applyMatrix4(this.aiCustomRoot.matrixWorld);
+                    const p1 = new THREE.Vector3(0, 1, 0).applyMatrix4(this.aiCustomRoot.matrixWorld);
+                    parent.worldToLocal(p0);
+                    parent.worldToLocal(p1);
+                    rig.hips.upLocalVec = p1.sub(p0);
+                } else {
+                    rig.hips.upLocalVec = new THREE.Vector3(0, 1, 0);
+                }
             }
+
+            if (this.aiCustomRigInfo) {
+                const lDeg = Math.round(THREE.MathUtils.radToDeg(2 * Math.acos(Math.min(1, Math.abs(lArmDrop.w)))));
+                const rDeg = Math.round(THREE.MathUtils.radToDeg(2 * Math.acos(Math.min(1, Math.abs(rArmDrop.w)))));
+                const avgDeg = Math.max(lDeg, rDeg);
+                this.aiCustomRigInfo.armPose = avgDeg > 65 ? 'T-pose' : (avgDeg > 20 ? 'A-pose' : 'Xuôi tay');
+            }
+            this._aiCustomRArmDrop = rArmDrop.clone();
+        },
+
+        _animateCustomRigBones(dt, speed, swingTimer, swingDur, swingKind, jumpY) {
+            const rig = this.aiRig;
+            if (!rig) return;
+            const P = this._ensureCustomPoseState();
+            const isSmash = swingTimer > 0 && this._isSmashSwingKind(swingKind);
+            const isLowStroke = swingKind === 'serve_short' || swingKind === 'serve_high' || swingKind === 'drop' || swingKind === 'slice_drop' || swingKind === 'defend_block';
+            const runAmp = Math.min(1, speed / 4.0);
+            const t = performance.now() * 0.001;
+
+            // Mục tiêu góc quay theo không gian chuẩn nhân vật: +Y lên, +Z trước (về phía lưới), +X trái, -X phải
+            // Quy ước tay/chân khi thả dọc (0,-1,0): rx < 0 đưa trước/giơ cao, rx > 0 đưa sau/gập gối,
+            // rz < 0 dang tay phải, rz > 0 dang tay trái. Torso (0,+1,0): rx > 0 cúi trước, rx < 0 ưỡn ngực.
+            const tg = {
+                hipY: 0, hipRx: 0, hipRy: 0, hipRz: 0,
+                spineRx: 0.05, spineRy: 0, spineRz: 0,
+                chestRx: 0.03, chestRy: 0, chestRz: 0,
+                neckRx: -0.02, neckRy: 0, neckRz: 0,
+                headRx: -0.02, headRy: 0, headRz: 0,
+                lShRx: 0, lShRy: 0, lShRz: 0,
+                rShRx: 0, rShRy: 0, rShRz: 0,
+                lArmRx: -0.22, lArmRy: 0, lArmRz: 0.16,
+                lForeRx: -0.52, lForeRy: 0, lForeRz: 0,
+                rArmRx: -0.38, rArmRy: 0, rArmRz: -0.18,
+                rForeRx: -0.68, rForeRy: 0, rForeRz: 0,
+                rHandRx: 0, rHandRy: 0, rHandRz: 0,
+                lHandRx: 0, lHandRy: 0, lHandRz: 0,
+                lThighRx: -0.10, lThighRy: 0, lThighRz: 0.05,
+                rThighRx: 0.08, rThighRy: 0, rThighRz: -0.05,
+                lKneeRx: 0.22, rKneeRx: 0.20,
+                lFootRx: -0.06, rFootRx: -0.06
+            };
+
+            const lerp = (a, b, k) => a + (b - a) * k;
+            const smooth = (x) => {
+                const c = Math.max(0, Math.min(1, x));
+                return c * c * (3 - 2 * c);
+            };
+            let blendSpeed = 14;
+
+            if (swingTimer > 0) {
+                const p = 1 - Math.max(0, Math.min(1, swingTimer / Math.max(0.20, swingDur)));
+                blendSpeed = 24;
+
+                if (isSmash) {
+                    // 4 pha nhảy đập cầu: Lấy đà -> Bật nhảy ưỡn ngực/nâng vợt sau đầu -> Quật đập xuống -> Tiếp đất
+                    if (p < 0.18) {
+                        const k = smooth(p / 0.18);
+                        tg.hipY = lerp(0, -0.16, k);
+                        tg.hipRx = lerp(0.05, 0.20, k);
+                        tg.spineRx = lerp(0.06, 0.20, k);
+                        tg.spineRy = lerp(0, -0.22, k);
+                        tg.chestRx = lerp(0.04, 0.10, k);
+                        tg.chestRy = lerp(0, -0.18, k);
+                        tg.lThighRx = lerp(-0.10, -0.68, k);
+                        tg.rThighRx = lerp(0.08, -0.60, k);
+                        tg.lKneeRx = lerp(0.22, 1.08, k);
+                        tg.rKneeRx = lerp(0.20, 0.98, k);
+                        tg.lFootRx = lerp(-0.06, -0.32, k);
+                        tg.rFootRx = lerp(-0.06, -0.30, k);
+                        tg.rArmRx = lerp(-0.40, 0.35, k);
+                        tg.rArmRz = lerp(-0.18, -0.26, k);
+                        tg.rForeRx = lerp(-0.65, -0.55, k);
+                        tg.lArmRx = lerp(-0.22, 0.25, k);
+                        tg.lArmRz = lerp(0.16, 0.22, k);
+                        tg.lForeRx = lerp(-0.50, -0.40, k);
+                    } else if (p < 0.50) {
+                        // Bật nhảy lên đỉnh: ưỡn lưng, tay trái chỉ cao hướng cầu, tay phải gập cao sau đầu
+                        const k = smooth((p - 0.18) / 0.32);
+                        tg.hipY = lerp(-0.16, 0.03, k);
+                        tg.hipRx = lerp(0.20, -0.10, k);
+                        tg.spineRx = lerp(0.20, -0.24, k);
+                        tg.spineRy = lerp(-0.22, -0.32, k);
+                        tg.chestRx = lerp(0.10, -0.20, k);
+                        tg.chestRy = lerp(-0.18, -0.32, k);
+                        tg.chestRz = lerp(0, 0.18, k);
+                        tg.headRx = lerp(0, -0.24, k);
+                        tg.headRy = lerp(0, 0.32, k);
+                        tg.rShRx = lerp(0, -0.22, k);
+                        tg.rShRz = lerp(0, -0.18, k);
+                        tg.rArmRx = lerp(0.35, -3.38, k);
+                        tg.rArmRz = lerp(-0.26, -0.36, k);
+                        tg.rForeRx = lerp(-0.55, -1.05, k);
+                        tg.rHandRx = lerp(0, 0.35, k);
+                        tg.lArmRx = lerp(0.25, -2.05, k);
+                        tg.lArmRz = lerp(0.22, 0.24, k);
+                        tg.lForeRx = lerp(-0.40, -0.26, k);
+                        tg.lThighRx = lerp(-0.68, 0.28, k);
+                        tg.rThighRx = lerp(-0.60, 0.42, k);
+                        tg.lKneeRx = lerp(1.08, 1.15, k);
+                        tg.rKneeRx = lerp(0.98, 1.25, k);
+                        tg.lFootRx = lerp(-0.32, 0.48, k);
+                        tg.rFootRx = lerp(-0.30, 0.52, k);
+                    } else if (p < 0.72) {
+                        // Pha quật smash siêu mạnh: gập bụng, xoay vai phải, duỗi khuỷu và gập cổ tay
+                        const k = smooth((p - 0.50) / 0.22);
+                        tg.hipY = lerp(0.03, 0.01, k);
+                        tg.hipRx = lerp(-0.10, 0.16, k);
+                        tg.spineRx = lerp(-0.24, 0.26, k);
+                        tg.spineRy = lerp(-0.32, 0.24, k);
+                        tg.chestRx = lerp(-0.20, 0.24, k);
+                        tg.chestRy = lerp(-0.32, 0.36, k);
+                        tg.chestRz = lerp(0.18, -0.14, k);
+                        tg.headRx = lerp(-0.24, 0.05, k);
+                        tg.headRy = lerp(0.32, -0.28, k);
+                        tg.rShRx = lerp(-0.22, 0.18, k);
+                        tg.rShRz = lerp(-0.18, 0.08, k);
+                        tg.rArmRx = lerp(-3.38, -0.62, k);
+                        tg.rArmRz = lerp(-0.36, 0.34, k);
+                        tg.rForeRx = lerp(-1.05, -0.18, k);
+                        tg.rHandRx = lerp(0.35, -0.58, k);
+                        tg.lArmRx = lerp(-2.05, 0.32, k);
+                        tg.lArmRz = lerp(0.24, 0.18, k);
+                        tg.lForeRx = lerp(-0.26, -0.82, k);
+                        tg.lThighRx = lerp(0.28, -0.35, k);
+                        tg.rThighRx = lerp(0.42, -0.18, k);
+                        tg.lKneeRx = lerp(1.15, 0.48, k);
+                        tg.rKneeRx = lerp(1.25, 0.38, k);
+                        tg.lFootRx = lerp(0.48, 0.28, k);
+                        tg.rFootRx = lerp(0.52, 0.32, k);
+                    } else {
+                        // Hạ cánh & giảm chấn gối, thu vợt về trước ngực
+                        const k = smooth((p - 0.72) / 0.28);
+                        tg.hipY = lerp(0.01, -0.11, Math.sin(k * Math.PI));
+                        tg.hipRx = lerp(0.16, 0.06, k);
+                        tg.spineRx = lerp(0.26, 0.10, k);
+                        tg.spineRy = lerp(0.24, 0.04, k);
+                        tg.chestRx = lerp(0.24, 0.05, k);
+                        tg.chestRy = lerp(0.36, 0.06, k);
+                        tg.chestRz = lerp(-0.14, 0, k);
+                        tg.rArmRx = lerp(-0.62, -0.38, k);
+                        tg.rArmRz = lerp(0.34, -0.16, k);
+                        tg.rForeRx = lerp(-0.18, -0.68, k);
+                        tg.rHandRx = lerp(-0.58, 0, k);
+                        tg.lArmRx = lerp(0.32, -0.22, k);
+                        tg.lForeRx = lerp(-0.82, -0.52, k);
+                        tg.lThighRx = lerp(-0.35, -0.18, k);
+                        tg.rThighRx = lerp(-0.18, 0.08, k);
+                        tg.lKneeRx = lerp(0.48, 0.52 * Math.sin(k * Math.PI) + 0.24, k);
+                        tg.rKneeRx = lerp(0.38, 0.44 * Math.sin(k * Math.PI) + 0.22, k);
+                        tg.lFootRx = lerp(0.28, -0.08, k);
+                        tg.rFootRx = lerp(0.32, -0.06, k);
+                    }
+                } else if (isLowStroke) {
+                    // Đánh cầu thấp / giao cầu / bỏ nhỏ: bước nhẹ chân phải, vung vợt từ thấp lên trước
+                    if (p < 0.36) {
+                        const k = smooth(p / 0.36);
+                        tg.hipY = lerp(0, -0.07, k);
+                        tg.spineRx = lerp(0.06, 0.22, k);
+                        tg.spineRy = lerp(0, -0.18, k);
+                        tg.chestRy = lerp(0, -0.20, k);
+                        tg.rArmRx = lerp(-0.38, 0.42, k);
+                        tg.rArmRz = lerp(-0.18, -0.26, k);
+                        tg.rForeRx = lerp(-0.68, -0.34, k);
+                        tg.lArmRx = lerp(-0.22, -0.78, k);
+                        tg.lForeRx = lerp(-0.52, -0.38, k);
+                        tg.rThighRx = lerp(0.08, -0.45, k);
+                        tg.lThighRx = lerp(-0.10, 0.24, k);
+                        tg.rKneeRx = lerp(0.20, 0.56, k);
+                        tg.lKneeRx = lerp(0.22, 0.32, k);
+                    } else {
+                        const k = smooth((p - 0.36) / 0.64);
+                        tg.hipY = lerp(-0.07, 0, k);
+                        tg.spineRx = lerp(0.22, 0.08, k);
+                        tg.spineRy = lerp(-0.18, 0.22, k);
+                        tg.chestRy = lerp(-0.20, 0.24, k);
+                        tg.rArmRx = lerp(0.42, -1.18, k);
+                        tg.rArmRz = lerp(-0.26, 0.12, k);
+                        tg.rForeRx = lerp(-0.34, -0.62, k);
+                        tg.lArmRx = lerp(-0.78, 0.08, k);
+                        tg.lForeRx = lerp(-0.38, -0.58, k);
+                        tg.rThighRx = lerp(-0.45, -0.22, k);
+                        tg.lThighRx = lerp(0.24, 0.14, k);
+                        tg.rKneeRx = lerp(0.56, 0.34, k);
+                        tg.lKneeRx = lerp(0.32, 0.26, k);
+                    }
+                } else {
+                    // Phông cầu / vung trên đầu thường (clear / drive / miss)
+                    if (p < 0.32) {
+                        const k = smooth(p / 0.32);
+                        tg.hipY = -0.04;
+                        tg.spineRx = lerp(0.06, -0.10, k);
+                        tg.spineRy = lerp(0, -0.22, k);
+                        tg.chestRy = lerp(0, -0.28, k);
+                        tg.rShRz = lerp(0, -0.14, k);
+                        tg.rArmRx = lerp(-0.38, -2.75, k);
+                        tg.rArmRz = lerp(-0.18, -0.34, k);
+                        tg.rForeRx = lerp(-0.68, -0.82, k);
+                        tg.lArmRx = lerp(-0.22, -1.05, k);
+                        tg.lForeRx = lerp(-0.52, -0.42, k);
+                        tg.lThighRx = 0.20;
+                        tg.rThighRx = -0.24;
+                        tg.lKneeRx = 0.32;
+                        tg.rKneeRx = 0.26;
+                    } else {
+                        const k = smooth((p - 0.32) / 0.68);
+                        tg.hipY = lerp(-0.04, -0.01, k);
+                        tg.spineRx = lerp(-0.10, 0.18, k);
+                        tg.spineRy = lerp(-0.22, 0.26, k);
+                        tg.chestRy = lerp(-0.28, 0.30, k);
+                        tg.rShRz = lerp(-0.14, 0.04, k);
+                        tg.rArmRx = lerp(-2.75, -0.58, k);
+                        tg.rArmRz = lerp(-0.34, 0.24, k);
+                        tg.rForeRx = lerp(-0.82, -0.28, k);
+                        tg.rHandRx = lerp(0.18, -0.30, k);
+                        tg.lArmRx = lerp(-1.05, 0.16, k);
+                        tg.lForeRx = lerp(-0.42, -0.68, k);
+                        tg.lThighRx = lerp(0.20, -0.16, k);
+                        tg.rThighRx = lerp(-0.24, 0.12, k);
+                        tg.lKneeRx = 0.28;
+                        tg.rKneeRx = 0.26;
+                    }
+                }
+            } else if (runAmp > 0.08) {
+                // Chạy di chuyển chân-tay chéo nhịp tự nhiên
+                const s = Math.sin(this.aiStridePhase);
+                const c = Math.cos(this.aiStridePhase);
+                blendSpeed = 16;
+                tg.hipY = -0.03 + Math.abs(c) * 0.055 * runAmp;
+                tg.hipRy = -s * 0.12 * runAmp;
+                tg.hipRz = s * 0.04 * runAmp;
+                tg.spineRx = 0.12 * runAmp;
+                tg.spineRy = s * 0.10 * runAmp;
+                tg.chestRx = 0.06 * runAmp;
+                tg.chestRy = s * 0.14 * runAmp;
+                tg.headRx = -0.10 * runAmp;
+                tg.headRy = -s * 0.14 * runAmp;
+
+                tg.lThighRx = -s * 0.68 * runAmp;
+                tg.rThighRx = s * 0.68 * runAmp;
+                tg.lKneeRx = (0.14 + Math.max(0, s) * 0.92 + Math.max(0, -c) * 0.22) * runAmp;
+                tg.rKneeRx = (0.14 + Math.max(0, -s) * 0.92 + Math.max(0, c) * 0.22) * runAmp;
+                tg.lFootRx = Math.max(0, -s) * 0.34 * runAmp - Math.max(0, s) * 0.18 * runAmp;
+                tg.rFootRx = Math.max(0, s) * 0.34 * runAmp - Math.max(0, -s) * 0.18 * runAmp;
+
+                tg.lArmRx = s * 0.64 * runAmp - 0.12;
+                tg.lArmRz = 0.16;
+                tg.lForeRx = -0.82 - Math.max(0, -s) * 0.38 * runAmp;
+
+                // Tay phải giữ vợt hơi cao phía trước khi chạy trên sân
+                tg.rArmRx = -0.45 - s * 0.30 * runAmp;
+                tg.rArmRz = -0.22;
+                tg.rForeRx = -0.78 - Math.max(0, s) * 0.24 * runAmp;
+            } else {
+                // Đứng chờ sẵn sàng đón cầu (nhún gối nhẹ, thở tự nhiên)
+                const br = Math.sin(t * 2.5);
+                const sway = Math.sin(t * 1.15);
+                blendSpeed = 10;
+                tg.hipY = -0.04 + br * 0.014;
+                tg.hipRy = sway * 0.03;
+                tg.spineRx = 0.08 + br * 0.018;
+                tg.chestRx = 0.04 + br * 0.016;
+                tg.chestRy = -sway * 0.04;
+                tg.headRx = -0.08;
+                tg.lThighRx = -0.20;
+                tg.rThighRx = -0.14;
+                tg.lThighRz = 0.09;
+                tg.rThighRz = -0.09;
+                tg.lKneeRx = 0.38;
+                tg.rKneeRx = 0.32;
+                tg.lFootRx = -0.16;
+                tg.rFootRx = -0.14;
+                tg.lArmRx = -0.30 + br * 0.03;
+                tg.lArmRz = 0.22;
+                tg.lForeRx = -0.62;
+                tg.rArmRx = -0.58 + br * 0.04;
+                tg.rArmRz = -0.24;
+                tg.rForeRx = -0.76;
+            }
+
+            // Nội suy góc trực tiếp để cánh tay không bị quay ngược đường tròn ngắn nhất khi giơ qua đầu
+            const kBlend = Math.min(1, dt * blendSpeed);
+            Object.keys(tg).forEach((k) => {
+                P[k] += (tg[k] - P[k]) * kBlend;
+            });
+
+            // Áp góc quay từ không gian chuẩn nhân vật -> không gian cục bộ từng xương (hỗ trợ mọi hệ trục rig)
+            const applyBone = (key, rx, ry, rz) => {
+                const entry = rig[key];
+                if (!entry || !entry.bone || !entry.parentCharQuat) return;
+                this._tmpEuler.set(rx, ry, rz, 'XYZ');
+                this._tmpQ1.setFromEuler(this._tmpEuler); // D_pose trong không gian tay/chân thẳng
+
+                if (entry.isLimbChild && entry.dropQuat && entry.dropQuatInv) {
+                    // D_c = D_drop^-1 * D_pose * D_drop
+                    this._tmpQ2.copy(entry.dropQuatInv).multiply(this._tmpQ1).multiply(entry.dropQuat);
+                } else if (entry.dropQuat) {
+                    // D_c = D_pose * D_drop
+                    this._tmpQ2.copy(this._tmpQ1).multiply(entry.dropQuat);
+                } else {
+                    this._tmpQ2.copy(this._tmpQ1);
+                }
+
+                // L_target = (P_c^-1 * D_c * P_c) * L_rest
+                this._tmpQ3.copy(entry.parentCharQuatInv).multiply(this._tmpQ2).multiply(entry.parentCharQuat);
+                entry.bone.quaternion.copy(this._tmpQ3).multiply(entry.restLocalQuat);
+            };
+
+            // Chỉ phân bổ độ xoay lên các xương có tồn tại (nếu không có chest thì dồn sang spine)
+            const spineFactor = rig.chest ? 1.0 : 1.65;
+            applyBone('hips', P.hipRx, P.hipRy, P.hipRz);
+            if (rig.hips && rig.hips.bone && rig.hips.restLocalPos && rig.hips.upLocalVec) {
+                const dy = Math.max(-0.24, Math.min(0.14, P.hipY));
+                rig.hips.bone.position.copy(rig.hips.restLocalPos).addScaledVector(rig.hips.upLocalVec, dy);
+            }
+            applyBone('spine', P.spineRx * spineFactor, P.spineRy * spineFactor, P.spineRz * spineFactor);
+            applyBone('chest', P.chestRx, P.chestRy, P.chestRz);
+            applyBone('neck', P.neckRx, P.neckRy, P.neckRz);
+            applyBone('head', P.headRx, P.headRy, P.headRz);
+            applyBone('leftShoulder', P.lShRx, P.lShRy, P.lShRz);
+            applyBone('rightShoulder', P.rShRx, P.rShRy, P.rShRz);
+            applyBone('leftUpperArm', P.lArmRx, P.lArmRy, P.lArmRz);
+            applyBone('leftForeArm', P.lForeRx, P.lForeRy, P.lForeRz);
+            applyBone('leftHand', P.lHandRx, P.lHandRy, P.lHandRz);
+            applyBone('rightUpperArm', P.rArmRx, P.rArmRy, P.rArmRz);
+            applyBone('rightForeArm', P.rForeRx, P.rForeRy, P.rForeRz);
+            applyBone('rightHand', P.rHandRx, P.rHandRy, P.rHandRz);
+            applyBone('leftUpLeg', P.lThighRx, P.lThighRy, P.lThighRz);
+            applyBone('leftLeg', P.lKneeRx, 0, 0);
+            applyBone('leftFoot', P.lFootRx, 0, 0);
+            applyBone('rightUpLeg', P.rThighRx, P.rThighRy, P.rThighRz);
+            applyBone('rightLeg', P.rKneeRx, 0, 0);
+            applyBone('rightFoot', P.rFootRx, 0, 0);
+        },
+
+        _detectCustomRigBones(parsedObj) {
+            const candidateSet = new Set();
+            let skeletonBoneCount = 0;
+
+            // 1) Thu thập xương trực tiếp từ SkinnedMesh.skeleton.bones (đáng tin nhất cho FBX/GLB/VRM)
+            parsedObj.traverse((node) => {
+                if (node.isSkinnedMesh && node.skeleton && Array.isArray(node.skeleton.bones)) {
+                    node.skeleton.bones.forEach((b) => {
+                        if (b) {
+                            candidateSet.add(b);
+                            skeletonBoneCount++;
+                        }
+                    });
+                }
+            });
+
+            // 2) Bổ sung node có isBone hoặc Object3D/Group đặt tên giống khớp xương (Blender/Maya/Unity)
+            const jointHintRe = /(hips|pelvis|root|spine|chest|torso|neck|head|clavicle|shoulder|upperarm|lowerarm|forearm|hand|wrist|thigh|upleg|lowerleg|shin|calf|foot|ankle|arm|leg|bip\d|mixamo|j_bip|cc_base)/i;
+            parsedObj.traverse((node) => {
+                if (node.isBone) {
+                    candidateSet.add(node);
+                } else if (!node.isMesh && node.name && jointHintRe.test(node.name)) {
+                    candidateSet.add(node);
+                }
+            });
+
+            const candidates = Array.from(candidateSet);
+            const source = skeletonBoneCount > 0 ? 'SkinnedMesh' : (candidates.some((n) => n.isBone) ? 'BoneTree' : (candidates.length > 0 ? 'NodeHierarchy' : 'None'));
+
+            // Chuẩn hóa tên xương: bỏ prefix hệ thống, tách camelCase & dấu phân cách
+            const normalizeName = (raw) => {
+                let s = String(raw || '');
+                s = s.replace(/^.*[:|/\\]/, ''); // bỏ mixamorig:, Armature|, path/
+                s = s.replace(/^(mixamorig\d*_?|j_bip_|cc_base_|bip\d+[_\s-]*|character\d*_?|ue4_|rig_|valvebiped_)/i, '');
+                s = s.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+                s = s.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+                s = s.replace(/[._\-\s]+/g, ' ').trim().toLowerCase();
+                return s;
+            };
+
+            const junkRe = /\b(twist|roll|end|nub|ik|pole|target|helper|adj|corrective|ctrl|control|mch|widget|socket|prop|hair|skirt|cloth|cape|tail|wing|breast|boob|eye|iris|jaw|tongue|tooth|teeth|ear|nose|lid|eyelid|brow|eyebrow|lip|cheek|face|facial|finger|thumb|index|middle|ring|pinky|little|metacarpal|carpal|toe|toebase|ball)\b/;
+            const entries = candidates.map((node) => {
+                const rawLower = String(node.name || '').toLowerCase();
+                const norm = normalizeName(node.name);
+                const tokens = norm ? norm.split(' ') : [];
+                let side = null;
+                if (tokens.includes('left') || tokens.includes('l') || /(^|[^a-z])l([^a-z]|$)/.test(rawLower.replace(/^[a-z0-9]+:/, '').replace(/^j_bip_/, '')) && !/(^|[^a-z])r([^a-z]|$)/.test(rawLower)) {
+                    side = 'L';
+                }
+                if (tokens.includes('right') || tokens.includes('r') || (/(^|[^a-z])r([^a-z]|$)/.test(rawLower.replace(/^[a-z0-9]+:/, '').replace(/^j_bip_/, '')) && side !== 'L')) {
+                    side = 'R';
+                }
+                if (/(^|[._\-\s])(left|l)([._\-\s0-9]|$)/.test(norm) && !/(^|[._\-\s])(right|r)([._\-\s0-9]|$)/.test(norm)) side = 'L';
+                if (/(^|[._\-\s])(right|r)([._\-\s0-9]|$)/.test(norm) && !/(^|[._\-\s])(left|l)([._\-\s0-9]|$)/.test(norm)) side = 'R';
+                if (/\bj bip l\b|\bcc base l\b|\bbip01 l\b/.test(rawLower.replace(/[._-]/g, ' '))) side = 'L';
+                if (/\bj bip r\b|\bcc base r\b|\bbip01 r\b/.test(rawLower.replace(/[._-]/g, ' '))) side = 'R';
+                if (tokens.includes('c') && !side) side = 'C';
+
+                let isJunk = junkRe.test(norm);
+                // Riêng Rigify/Blender: ưu tiên DEF- hoặc tên trơn, hạn chế ORG- nếu có bản sạch hơn
+                const prefixPenalty = /^(org|mch|wgt)[._\-]/.test(rawLower) ? -60 : (/^def[._\-]/.test(rawLower) ? 10 : 0);
+                const boneBonus = node.isBone ? 25 : 0;
+                const meshChildPenalty = node.isMesh ? -100 : 0;
+                // Tránh ghép nhầm ForeArm vào UpperArm hoặc UpLeg vào Leg khi token quá chung
+                return {
+                    node, raw: rawLower, norm, tokens, compact: tokens.join(''),
+                    side, isJunk, baseScore: prefixPenalty + boneBonus + meshChildPenalty
+                };
+            });
+
+            const used = new Set();
+            const pick = (reqSide, rules) => {
+                let best = null;
+                let bestScore = -1e9;
+                for (let i = 0; i < entries.length; i++) {
+                    const e = entries[i];
+                    if (used.has(e.node) || e.isJunk) continue;
+                    if (reqSide === 'L' && e.side !== 'L') continue;
+                    if (reqSide === 'R' && e.side !== 'R') continue;
+                    if (reqSide === 'C' && (e.side === 'L' || e.side === 'R')) continue;
+
+                    let ruleScore = 0;
+                    for (let r = 0; r < rules.length; r++) {
+                        if (rules[r].test(e)) {
+                            ruleScore = rules[r].score;
+                            break;
+                        }
+                    }
+                    if (ruleScore <= 0) continue;
+                    const total = ruleScore + e.baseScore;
+                    if (total > bestScore) {
+                        bestScore = total;
+                        best = e.node;
+                    }
+                }
+                if (best) used.add(best);
+                return best;
+            };
+
+            const hasTok = (e, ...ws) => ws.every((w) => e.tokens.includes(w));
+            const anyTok = (e, ...ws) => ws.some((w) => e.tokens.includes(w));
+            const reRule = (re, score) => ({ test: (e) => re.test(e.compact) || re.test(e.norm), score });
+
+            const found = {
+                hips: pick('C', [
+                    { test: (e) => anyTok(e, 'hips', 'hip', 'pelvis'), score: 120 },
+                    reRule(/\b(hips|pelvis|waist)\b/, 100),
+                    reRule(/^(root|com)$/, 40)
+                ]),
+                chest: pick('C', [
+                    reRule(/(upperchest|spine2|spine02|spine3|spine03|chest)/, 120),
+                    { test: (e) => hasTok(e, 'spine', '2') || hasTok(e, 'spine', '02') || hasTok(e, 'spine', '002') || hasTok(e, 'spine', '003'), score: 115 },
+                    { test: (e) => anyTok(e, 'chest', 'upperchest', 'ribcage', 'bust'), score: 110 }
+                ]),
+                spine: pick('C', [
+                    reRule(/^(spine1|spine01|spine001|spine|torso|abdomen)$/, 120),
+                    { test: (e) => anyTok(e, 'spine', 'torso', 'abdomen', 'belly'), score: 100 }
+                ]),
+                neck: pick('C', [
+                    { test: (e) => anyTok(e, 'neck'), score: 120 },
+                    reRule(/neck/, 90)
+                ]),
+                head: pick('C', [
+                    { test: (e) => anyTok(e, 'head') && !anyTok(e, 'top', 'end'), score: 120 },
+                    reRule(/\bhead\b/, 90)
+                ]),
+                leftShoulder: pick('L', [
+                    { test: (e) => anyTok(e, 'shoulder', 'clavicle', 'collar') && !anyTok(e, 'upper'), score: 110 }
+                ]),
+                rightShoulder: pick('R', [
+                    { test: (e) => anyTok(e, 'shoulder', 'clavicle', 'collar') && !anyTok(e, 'upper'), score: 110 }
+                ]),
+                leftUpperArm: pick('L', [
+                    reRule(/(upperarm|uparm|upper_arm|shldr)/, 125),
+                    { test: (e) => hasTok(e, 'upper', 'arm') || (anyTok(e, 'arm') && !anyTok(e, 'fore', 'lower', 'hand', 'wrist', 'shoulder', 'collar', 'clavicle')), score: 115 },
+                    reRule(/\barm\b/, 90)
+                ]),
+                rightUpperArm: pick('R', [
+                    reRule(/(upperarm|uparm|upper_arm|shldr)/, 125),
+                    { test: (e) => hasTok(e, 'upper', 'arm') || (anyTok(e, 'arm') && !anyTok(e, 'fore', 'lower', 'hand', 'wrist', 'shoulder', 'collar', 'clavicle')), score: 115 },
+                    reRule(/\barm\b/, 90)
+                ]),
+                leftForeArm: pick('L', [
+                    reRule(/(forearm|lowerarm|elbow)/, 125),
+                    { test: (e) => hasTok(e, 'fore', 'arm') || hasTok(e, 'lower', 'arm') || anyTok(e, 'forearm', 'elbow'), score: 115 }
+                ]),
+                rightForeArm: pick('R', [
+                    reRule(/(forearm|lowerarm|elbow)/, 125),
+                    { test: (e) => hasTok(e, 'fore', 'arm') || hasTok(e, 'lower', 'arm') || anyTok(e, 'forearm', 'elbow'), score: 115 }
+                ]),
+                leftHand: pick('L', [
+                    { test: (e) => anyTok(e, 'hand', 'wrist', 'palm'), score: 115 }
+                ]),
+                rightHand: pick('R', [
+                    { test: (e) => anyTok(e, 'hand', 'wrist', 'palm'), score: 115 }
+                ]),
+                leftUpLeg: pick('L', [
+                    reRule(/(upleg|upperleg|thigh)/, 125),
+                    { test: (e) => hasTok(e, 'up', 'leg') || hasTok(e, 'upper', 'leg') || anyTok(e, 'thigh'), score: 120 }
+                ]),
+                rightUpLeg: pick('R', [
+                    reRule(/(upleg|upperleg|thigh)/, 125),
+                    { test: (e) => hasTok(e, 'up', 'leg') || hasTok(e, 'upper', 'leg') || anyTok(e, 'thigh'), score: 120 }
+                ]),
+                leftLeg: pick('L', [
+                    reRule(/(lowerleg|shin|calf|knee)/, 125),
+                    { test: (e) => hasTok(e, 'lower', 'leg') || anyTok(e, 'shin', 'calf', 'knee') || (anyTok(e, 'leg') && !anyTok(e, 'up', 'upper', 'thigh', 'foot', 'ankle')), score: 115 }
+                ]),
+                rightLeg: pick('R', [
+                    reRule(/(lowerleg|shin|calf|knee)/, 125),
+                    { test: (e) => hasTok(e, 'lower', 'leg') || anyTok(e, 'shin', 'calf', 'knee') || (anyTok(e, 'leg') && !anyTok(e, 'up', 'upper', 'thigh', 'foot', 'ankle')), score: 115 }
+                ]),
+                leftFoot: pick('L', [
+                    { test: (e) => anyTok(e, 'foot', 'ankle'), score: 115 }
+                ]),
+                rightFoot: pick('R', [
+                    { test: (e) => anyTok(e, 'foot', 'ankle'), score: 115 }
+                ])
+            };
+
+            // Nếu thiếu spine nhưng có chest thì chuyển chest thành spine để không bỏ trống xoay thân
+            if (!found.spine && found.chest) {
+                found.spine = found.chest;
+                found.chest = null;
+            }
+
+            // Fallback nhận diện theo vị trí không gian nếu tên xương quá lạ (Bone.001, joint_12...)
+            const mappedCountNow = Object.values(found).filter(Boolean).length;
+            if (mappedCountNow < 4 && candidates.length >= 6) {
+                parsedObj.updateMatrixWorld(true);
+                const tmpBox = new THREE.Box3().setFromObject(parsedObj);
+                const size = new THREE.Vector3();
+                const center = new THREE.Vector3();
+                tmpBox.getSize(size);
+                tmpBox.getCenter(center);
+                const h = Math.max(0.001, size.y);
+                const w = Math.max(0.001, size.x);
+
+                const boneInfo = candidates
+                    .filter((b) => !used.has(b) && (b.isBone || skeletonBoneCount > 0))
+                    .map((b) => {
+                        const wp = new THREE.Vector3();
+                        b.getWorldPosition(wp);
+                        return {
+                            node: b,
+                            nx: (wp.x - center.x) / w,
+                            ny: (wp.y - tmpBox.min.y) / h
+                        };
+                    });
+
+                const pickSpatial = (key, testFn, scoreFn) => {
+                    if (found[key]) return;
+                    let best = null;
+                    let bestScore = -1e9;
+                    boneInfo.forEach((bi) => {
+                        if (used.has(bi.node) || !testFn(bi)) return;
+                        const sc = scoreFn(bi);
+                        if (sc > bestScore) { bestScore = sc; best = bi.node; }
+                    });
+                    if (best) { used.add(best); found[key] = best; }
+                };
+
+                pickSpatial('hips', (b) => Math.abs(b.nx) < 0.12 && b.ny > 0.42 && b.ny < 0.62, (b) => -Math.abs(b.ny - 0.52) - Math.abs(b.nx));
+                pickSpatial('spine', (b) => Math.abs(b.nx) < 0.12 && b.ny > 0.54 && b.ny < 0.78, (b) => -Math.abs(b.ny - 0.66) - Math.abs(b.nx));
+                pickSpatial('head', (b) => Math.abs(b.nx) < 0.12 && b.ny > 0.82 && b.ny < 1.02, (b) => b.ny - Math.abs(b.nx));
+                pickSpatial('leftUpperArm', (b) => b.nx > 0.10 && b.nx < 0.42 && b.ny > 0.66 && b.ny < 0.90, (b) => -Math.abs(b.nx - 0.22) - Math.abs(b.ny - 0.78));
+                pickSpatial('rightUpperArm', (b) => b.nx < -0.10 && b.nx > -0.42 && b.ny > 0.66 && b.ny < 0.90, (b) => -Math.abs(b.nx + 0.22) - Math.abs(b.ny - 0.78));
+                pickSpatial('leftForeArm', (b) => b.nx > 0.20 && b.ny > 0.46 && b.ny < 0.90, (b) => -Math.abs(b.ny - 0.70) + b.nx * 0.4);
+                pickSpatial('rightForeArm', (b) => b.nx < -0.20 && b.ny > 0.46 && b.ny < 0.90, (b) => -Math.abs(b.ny - 0.70) - b.nx * 0.4);
+                pickSpatial('leftHand', (b) => b.nx > 0.18 && b.ny > 0.35 && b.ny < 0.88, (b) => b.nx - Math.abs(b.ny - 0.52) * 0.5);
+                pickSpatial('rightHand', (b) => b.nx < -0.18 && b.ny > 0.35 && b.ny < 0.88, (b) => -b.nx - Math.abs(b.ny - 0.52) * 0.5);
+                pickSpatial('leftUpLeg', (b) => b.nx > 0.03 && b.nx < 0.28 && b.ny > 0.36 && b.ny < 0.58, (b) => -Math.abs(b.ny - 0.48) - Math.abs(b.nx - 0.12));
+                pickSpatial('rightUpLeg', (b) => b.nx < -0.03 && b.nx > -0.28 && b.ny > 0.36 && b.ny < 0.58, (b) => -Math.abs(b.ny - 0.48) - Math.abs(b.nx + 0.12));
+                pickSpatial('leftLeg', (b) => b.nx > 0.03 && b.nx < 0.30 && b.ny > 0.14 && b.ny < 0.40, (b) => -Math.abs(b.ny - 0.26));
+                pickSpatial('rightLeg', (b) => b.nx < -0.03 && b.nx > -0.30 && b.ny > 0.14 && b.ny < 0.40, (b) => -Math.abs(b.ny - 0.26));
+            }
+
+            const rig = {};
+            const mappedKeys = [];
+            Object.keys(found).forEach((key) => {
+                const bone = found[key];
+                if (!bone) return;
+                rig[key] = {
+                    bone,
+                    restLocalQuat: bone.quaternion.clone(),
+                    restLocalPos: bone.position.clone()
+                };
+                mappedKeys.push(key);
+            });
+
+            return {
+                rig: mappedKeys.length > 0 ? rig : null,
+                info: {
+                    boneCount: mappedKeys.length,
+                    totalCandidates: candidates.length,
+                    source,
+                    mappedKeys,
+                    armPose: 'Xuôi tay'
+                }
+            };
+        },
+
+        _classifyCustomClips(parsedObj, animations) {
+            const buckets = { idle: [], run: [], swing: [], smash: [], other: [] };
+            if (!this.aiCustomMixer || !Array.isArray(animations) || animations.length === 0) {
+                return { actions: buckets, validCount: 0, classifiedCount: 0 };
+            }
+
+            const isDynamicClip = (clip) => {
+                if (!clip || !Array.isArray(clip.tracks) || clip.tracks.length === 0) return false;
+                if ((clip.duration || 0) < 0.05) return false;
+                for (let i = 0; i < clip.tracks.length; i++) {
+                    const tr = clip.tracks[i];
+                    const vals = tr.values;
+                    const stride = tr.getValueSize ? tr.getValueSize() : 3;
+                    if (!vals || vals.length <= stride) continue;
+                    for (let j = stride; j < vals.length; j += stride) {
+                        for (let k = 0; k < stride; k++) {
+                            if (Math.abs(vals[j + k] - vals[k]) > 1e-4) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
+
+            let validCount = 0;
+            let classifiedCount = 0;
+            animations.forEach((clip) => {
+                if (!isDynamicClip(clip)) return;
+                const action = this.aiCustomMixer.clipAction(clip);
+                const nm = String(clip.name || '').toLowerCase();
+                validCount++;
+                if (/(smash|jump_?attack|spike|slam|overhead|power)/.test(nm)) {
+                    buckets.smash.push(action); classifiedCount++;
+                } else if (/(swing|hit|attack|stroke|forehand|backhand|clear|drop|serve|slash|strike)/.test(nm)) {
+                    buckets.swing.push(action); classifiedCount++;
+                } else if (/(run|jog|sprint|walk|move|locomotion|stride)/.test(nm)) {
+                    buckets.run.push(action); classifiedCount++;
+                } else if (/(idle|stand|breath|ready|wait|rest)/.test(nm)) {
+                    buckets.idle.push(action); classifiedCount++;
+                } else {
+                    buckets.other.push(action);
+                }
+            });
+
+            return { actions: buckets, validCount, classifiedCount };
         },
 
         _loadExternalScript(url) {
@@ -3042,7 +3962,317 @@
             return p;
         },
 
+        _getCustomSlotKeys() {
+            return [
+                'aiCustomRoot', 'aiCustomPivot', 'aiCustomYawGroup', 'aiCustomLoadedObj',
+                'aiCustomMeta', 'aiCustomMeshes', 'aiCustomOrigMaterials', 'aiCustomBaseBox',
+                'aiCustomTexture', 'aiCustomMixer', 'aiCustomActions', 'aiCustomActiveAction',
+                'aiCustomActiveState', 'aiCustomRigInfo', 'aiCustomPoseState',
+                'aiCustomLastSwingTimer', 'aiHasPlayingClip', 'aiRig',
+                'aiCustomRacketPivot', 'aiCustomRacketFrameMat', 'aiCustomRacketStringMat',
+                'aiCustomRacketAttachMode', '_aiCustomRArmDrop'
+            ];
+        },
+
+        _createEmptyCustomSlot() {
+            return {
+                aiCustomRoot: null,
+                aiCustomPivot: null,
+                aiCustomYawGroup: null,
+                aiCustomLoadedObj: null,
+                aiCustomMeta: null,
+                aiCustomMeshes: [],
+                aiCustomOrigMaterials: null,
+                aiCustomBaseBox: null,
+                aiCustomTexture: null,
+                aiCustomMixer: null,
+                aiCustomActions: null,
+                aiCustomActiveAction: null,
+                aiCustomActiveState: 'idle',
+                aiCustomRigInfo: null,
+                aiCustomPoseState: null,
+                aiCustomLastSwingTimer: 0,
+                aiHasPlayingClip: false,
+                aiRig: null,
+                aiCustomRacketPivot: null,
+                aiCustomRacketFrameMat: null,
+                aiCustomRacketStringMat: null,
+                aiCustomRacketAttachMode: 'none',
+                _aiCustomRArmDrop: null
+            };
+        },
+
+        _useCustomSlot(target) {
+            const next = target === 'player' ? 'player' : 'ai';
+            if (!this._customSlotStore) {
+                this._customSlotStore = { ai: null, player: null };
+            }
+            if (this._activeCustomSlot === next) return;
+            const keys = this._getCustomSlotKeys();
+            const saved = {};
+            keys.forEach((k) => { saved[k] = this[k]; });
+            this._customSlotStore[this._activeCustomSlot] = saved;
+            if (this.aiCustomRoot) {
+                this.aiCustomRoot.visible = false;
+            }
+            const loaded = this._customSlotStore[next] || this._createEmptyCustomSlot();
+            keys.forEach((k) => { this[k] = loaded[k]; });
+            this._activeCustomSlot = next;
+        },
+
+        getCustomModelMeta(target) {
+            const slot = target === 'player' ? 'player' : 'ai';
+            if (this._activeCustomSlot === slot) return this.aiCustomMeta;
+            const st = this._customSlotStore && this._customSlotStore[slot];
+            return st ? st.aiCustomMeta : null;
+        },
+
+        setCustomModelTexture(target, tex, cosmetics) {
+            const slot = target === 'player' ? 'player' : 'ai';
+            const prevSlot = this._activeCustomSlot;
+            this._useCustomSlot(slot);
+            const oldCustomTex = this.aiCustomTexture;
+            this.aiCustomTexture = tex;
+            this.updateCustomModelAppearance(slot, cosmetics);
+            if (oldCustomTex && oldCustomTex !== tex) {
+                oldCustomTex.dispose();
+            }
+            if (prevSlot !== slot) {
+                this._useCustomSlot(prevSlot);
+            }
+        },
+
+        _buildCustomAIRacket(frameHex = 0xd0d9e3, stringHex = 0xb1c76b) {
+            const racketPivot = new THREE.Group();
+            racketPivot.name = 'CustomAIRacketPivot';
+
+            const gripMat = new THREE.MeshStandardMaterial({ color: 0x1a2636, roughness: 0.78, metalness: 0.05 });
+            const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.013, 0.18, 8), gripMat);
+            grip.position.y = 0.04;
+            grip.castShadow = true;
+            racketPivot.add(grip);
+
+            const shaftMat = new THREE.MeshStandardMaterial({ color: 0x1f242d, roughness: 0.35, metalness: 0.65 });
+            const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.005, 0.28, 8), shaftMat);
+            shaft.position.y = 0.26;
+            shaft.castShadow = true;
+            racketPivot.add(shaft);
+
+            const frameMat = new THREE.MeshStandardMaterial({ color: frameHex, roughness: 0.36, metalness: 0.42 });
+            const rim = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.008, 10, 24), frameMat);
+            rim.scale.set(0.84, 1.15, 1.0);
+            rim.position.y = 0.52;
+            rim.castShadow = true;
+            racketPivot.add(rim);
+
+            const strMat = new THREE.MeshBasicMaterial({
+                map: TextureModule.createStringBedTexture(stringHex),
+                transparent: true,
+                opacity: 0.70,
+                side: THREE.DoubleSide,
+                depthWrite: false
+            });
+            strMat.userData = { stringHex };
+            const strMesh = new THREE.Mesh(new THREE.CircleGeometry(0.109, 20), strMat);
+            strMesh.scale.set(0.83, 1.14, 1.0);
+            strMesh.position.y = 0.52;
+            strMesh.userData._noShadow = true;
+            racketPivot.add(strMesh);
+
+            this.aiCustomRacketPivot = racketPivot;
+            this.aiCustomRacketFrameMat = frameMat;
+            this.aiCustomRacketStringMat = strMat;
+            return racketPivot;
+        },
+
+        _disposeCustomAIRacket() {
+            const pivot = this.aiCustomRacketPivot;
+            if (pivot) {
+                if (pivot.parent) pivot.parent.remove(pivot);
+                const keep = this._getProtectedTextures(false);
+                const geos = new Set();
+                const mats = new Set();
+                pivot.traverse((obj) => {
+                    if (obj.geometry && typeof obj.geometry.dispose === 'function') geos.add(obj.geometry);
+                    if (obj.material) {
+                        const arr = Array.isArray(obj.material) ? obj.material : [obj.material];
+                        arr.forEach((m) => { if (m) mats.add(m); });
+                    }
+                });
+                mats.forEach((m) => this._disposeMaterial(m, keep));
+                geos.forEach((g) => g.dispose());
+            }
+            this.aiCustomRacketPivot = null;
+            this.aiCustomRacketFrameMat = null;
+            this.aiCustomRacketStringMat = null;
+            this.aiCustomRacketAttachMode = 'none';
+        },
+
+        _syncCustomAIRacket(cosmetics, target) {
+            if (!this.aiCustomRoot || !this.aiCustomLoadedObj || !this.aiCustomYawGroup) return;
+
+            const isPlayer = (target || this._activeCustomSlot) === 'player';
+            const cfg = (cosmetics && (isPlayer ? cosmetics.playerCustom : cosmetics.aiCustom)) || { rotY: 0, height: 1.72, colorMode: 'auto_kit' };
+            const rkPal = PALETTES.racket.find((p) => p.id === (cosmetics && (isPlayer ? cosmetics.racket : cosmetics.aiRacket))) || PALETTES.racket[0];
+            const stPal = PALETTES.strings.find((p) => p.id === (cosmetics && (isPlayer ? cosmetics.strings : cosmetics.aiStrings))) || PALETTES.strings[0];
+            const hScale = Math.max(0.5, (cfg.height || 1.72) / 1.72);
+
+            if (!this.aiCustomRacketPivot) {
+                this._buildCustomAIRacket(rkPal.hex, stPal.hex);
+            } else {
+                if (this.aiCustomRacketFrameMat) {
+                    this.aiCustomRacketFrameMat.color.setHex(rkPal.hex);
+                }
+                if (this.aiCustomRacketStringMat) {
+                    const prevHex = this.aiCustomRacketStringMat.userData && this.aiCustomRacketStringMat.userData.stringHex;
+                    if (prevHex !== stPal.hex) {
+                        const oldStrMap = this.aiCustomRacketStringMat.map;
+                        this.aiCustomRacketStringMat.map = TextureModule.createStringBedTexture(stPal.hex);
+                        this.aiCustomRacketStringMat.needsUpdate = true;
+                        this.aiCustomRacketStringMat.userData = { stringHex: stPal.hex };
+                        if (oldStrMap) oldStrMap.dispose();
+                    }
+                }
+            }
+
+            const racketPivot = this.aiCustomRacketPivot;
+            const rig = this.aiRig;
+
+            // Chọn node gắn theo 3 cấp dự phòng: bàn tay phải -> cẳng tay phải -> aiCustomYawGroup (mesh tĩnh)
+            let attachNode = this.aiCustomYawGroup;
+            let attachMode = 'root';
+            if (rig && rig.rightHand && rig.rightHand.bone) {
+                attachNode = rig.rightHand.bone;
+                attachMode = 'hand';
+            } else if (rig && rig.rightForeArm && rig.rightForeArm.bone) {
+                attachNode = rig.rightForeArm.bone;
+                attachMode = 'forearm';
+            }
+
+            if (racketPivot.parent !== attachNode) {
+                if (racketPivot.parent) racketPivot.parent.remove(racketPivot);
+                attachNode.add(racketPivot);
+            }
+            this.aiCustomRacketAttachMode = attachMode;
+
+            // Cập nhật ma trận trước khi đo hướng/tỷ lệ (nếu có rig thì các xương đang ở tư thế nghỉ sau _refreshCustomRigAxes)
+            this.aiCustomRoot.updateMatrixWorld(true);
+
+            if (attachMode === 'root') {
+                // Hệ trục aiCustomYawGroup: +Y lên, +Z trước (phía lưới), -X phải
+                racketPivot.scale.set(1, 1, 1);
+                racketPivot.position.set(-0.28 * hScale, 0.90 * hScale, 0.24 * hScale);
+                racketPivot.rotation.set(0.95, 0, -0.15);
+                return;
+            }
+
+            // Bù tỷ lệ nghịch theo worldScale thực tế của xương gắn so với aiCustomRoot (an toàn cho cả FBX cm lẫn GLB m)
+            const rootWs = new THREE.Vector3(1, 1, 1);
+            const nodeWs = new THREE.Vector3(1, 1, 1);
+            this.aiCustomRoot.getWorldScale(rootWs);
+            attachNode.getWorldScale(nodeWs);
+            const rAvg = (Math.abs(rootWs.x) + Math.abs(rootWs.y) + Math.abs(rootWs.z)) / 3;
+            const nAvg = (Math.abs(nodeWs.x) + Math.abs(nodeWs.y) + Math.abs(nodeWs.z)) / 3;
+            const compScale = rAvg / Math.max(1e-5, nAvg);
+            racketPivot.scale.set(compScale, compScale, compScale);
+
+            const rootInvMat = new THREE.Matrix4().copy(this.aiCustomRoot.matrixWorld).invert();
+            const rootWorldQuat = new THREE.Quaternion();
+            this.aiCustomRoot.getWorldQuaternion(rootWorldQuat);
+            const rootInvQuat = rootWorldQuat.clone().invert();
+
+            const getCharPos = (node) => {
+                const wp = new THREE.Vector3();
+                node.getWorldPosition(wp);
+                return wp.applyMatrix4(rootInvMat);
+            };
+
+            const rArmDrop = this._aiCustomRArmDrop ? this._aiCustomRArmDrop.clone() : new THREE.Quaternion();
+            const rArmDropInv = rArmDrop.clone().invert();
+
+            // Tính vị trí tay cầm trong hệ tọa độ nhân vật rồi quy đổi sang local của attachNode
+            const anchorChar = getCharPos(attachNode);
+            const limbDir = new THREE.Vector3(0, -1, 0).applyQuaternion(rArmDropInv).normalize();
+            let offsetDist = 0.06 * hScale;
+
+            if (attachMode === 'hand') {
+                // Ưu tiên hướng tới xương ngón giữa/trỏ hoặc trung bình các xương con (tránh lệch về ngón cái trên Mixamo)
+                const childJoints = attachNode.children.filter((ch) => ch !== racketPivot && !ch.isMesh);
+                const preferred = childJoints.filter((ch) => /(middle|index|ring)/i.test(ch.name || ''));
+                const targetChildren = preferred.length > 0 ? preferred : childJoints;
+                if (targetChildren.length > 0) {
+                    const avgDir = new THREE.Vector3(0, 0, 0);
+                    let valid = 0;
+                    targetChildren.forEach((ch) => {
+                        const d = getCharPos(ch).sub(anchorChar);
+                        if (d.lengthSq() > 1e-6) {
+                            avgDir.add(d.normalize());
+                            valid++;
+                        }
+                    });
+                    if (valid > 0 && avgDir.lengthSq() > 1e-6) {
+                        limbDir.copy(avgDir.normalize());
+                    }
+                } else if (rig.rightForeArm && rig.rightForeArm.bone) {
+                    const dir = anchorChar.clone().sub(getCharPos(rig.rightForeArm.bone));
+                    if (dir.lengthSq() > 1e-6) limbDir.copy(dir.normalize());
+                }
+                offsetDist = 0.06 * hScale;
+            } else {
+                // Fallback cẳng tay phải: dời về đầu bàn tay tương tự AI mặc định (elbow -> y = -0.30)
+                if (rig.rightUpperArm && rig.rightUpperArm.bone) {
+                    const dir = anchorChar.clone().sub(getCharPos(rig.rightUpperArm.bone));
+                    if (dir.lengthSq() > 1e-6) limbDir.copy(dir.normalize());
+                }
+                offsetDist = 0.29 * hScale;
+            }
+
+            const gripWorld = anchorChar.clone().addScaledVector(limbDir, offsetDist).applyMatrix4(this.aiCustomRoot.matrixWorld);
+            attachNode.worldToLocal(gripWorld);
+            racketPivot.position.copy(gripWorld);
+
+            // Căn hướng vợt theo cùng góc mặc định Euler(1.05, 0, -0.12) sau khi hạ tay từ T-pose / A-pose về thẳng xuống
+            const qRacketInDrop = new THREE.Quaternion().setFromEuler(new THREE.Euler(1.05, 0, -0.12, 'XYZ'));
+            const qRacketCharRest = rArmDropInv.clone().multiply(qRacketInDrop);
+            const nodeWorldQuat = new THREE.Quaternion();
+            attachNode.getWorldQuaternion(nodeWorldQuat);
+            const nodeCharQuatInv = rootInvQuat.clone().multiply(nodeWorldQuat).invert();
+            racketPivot.quaternion.copy(nodeCharQuatInv.multiply(qRacketCharRest));
+        },
+
+        _disposeCustomAIRootResources() {
+            this._disposeCustomAIRacket();
+            const keep = this._getProtectedTextures(false);
+            const mats = new Set();
+            const geos = new Set();
+            if (this.aiCustomRoot) {
+                this.aiCustomRoot.traverse((obj) => {
+                    if (obj.geometry && typeof obj.geometry.dispose === 'function') geos.add(obj.geometry);
+                    if (obj.material) {
+                        const arr = Array.isArray(obj.material) ? obj.material : [obj.material];
+                        arr.forEach((m) => { if (m) mats.add(m); });
+                    }
+                });
+            }
+            if (this.aiCustomOrigMaterials) {
+                this.aiCustomOrigMaterials.forEach((mat) => {
+                    const arr = Array.isArray(mat) ? mat : [mat];
+                    arr.forEach((m) => { if (m) mats.add(m); });
+                });
+                this.aiCustomOrigMaterials.clear();
+                this.aiCustomOrigMaterials = null;
+            }
+            mats.forEach((m) => this._disposeMaterial(m, keep));
+            geos.forEach((g) => g.dispose());
+        },
+
         async loadCustomAIModel(fileName, arrayBuffer, cosmetics, saveToCache = true) {
+            return this.loadCustomModel('ai', fileName, arrayBuffer, cosmetics, saveToCache);
+        },
+
+        async loadCustomModel(target, fileName, arrayBuffer, cosmetics, saveToCache = true) {
+            const slot = target === 'player' ? 'player' : 'ai';
+            const displayTarget = (!this.activeOpponentOverride && this.lockerPreviewTarget === 'player') ? 'player' : 'ai';
             const ext = (fileName.split('.').pop() || '').toLowerCase();
             try {
                 let parsedObj = null;
@@ -3071,6 +4301,8 @@
                     throw new Error('Định dạng chưa hỗ trợ. Hãy chọn file .FBX, .GLB hoặc .GLTF.');
                 }
 
+                this._useCustomSlot(slot);
+
                 if (this.aiCustomMixer) {
                     this.aiCustomMixer.stopAllAction();
                     if (this.aiCustomLoadedObj) {
@@ -3078,14 +4310,24 @@
                     }
                     this.aiCustomMixer = null;
                 }
+                this.aiCustomActions = null;
+                this.aiCustomActiveAction = null;
+                this.aiCustomActiveState = 'idle';
+                this.aiCustomPoseState = null;
+                this.aiCustomLastSwingTimer = 0;
+
                 if (this.aiCustomRoot) {
+                    this._disposeCustomAIRacket();
+                    this._aiCustomRArmDrop = null;
                     this.aiGroup.remove(this.aiCustomRoot);
-                    this._disposeObject3D(this.aiCustomRoot);
+                    this._disposeCustomAIRootResources();
                     this.aiCustomRoot = null;
                     this.aiCustomPivot = null;
                     this.aiCustomYawGroup = null;
                     this.aiCustomLoadedObj = null;
+                    this.aiCustomBaseBox = null;
                 }
+
                 this.aiCustomRoot = new THREE.Group();
                 this.aiCustomYawGroup = new THREE.Group();
                 this.aiCustomPivot = new THREE.Group();
@@ -3094,70 +4336,115 @@
                 this.aiCustomPivot.add(parsedObj);
                 this.aiCustomLoadedObj = parsedObj;
                 this.aiCustomMeshes = [];
+                this.aiCustomOrigMaterials = new Map();
 
                 parsedObj.traverse((node) => {
                     if (node.isMesh) {
                         node.castShadow = true;
                         node.receiveShadow = true;
+                        if (node.isSkinnedMesh) {
+                            node.frustumCulled = false;
+                        }
                         this.aiCustomMeshes.push(node);
+                        if (node.material) {
+                            this.aiCustomOrigMaterials.set(node, Array.isArray(node.material) ? node.material.slice() : node.material);
+                        }
                     }
                 });
 
-                // Lưu vị trí ban đầu của xương Mixamo/Humanoid nếu có
-                const boneMap = {};
-                const findBone = (patterns) => {
-                    let found = null;
-                    parsedObj.traverse((n) => {
-                        if (found || !n.isBone) return;
-                        const nm = (n.name || '').toLowerCase();
-                        if (patterns.some((p) => nm.includes(p))) found = n;
-                    });
-                    return found ? { bone: found, rest: found.quaternion.clone() } : null;
-                };
-                boneMap.spine = findBone(['spine1', 'spine', 'torso', 'chest']);
-                boneMap.leftUpperArm = findBone(['leftarm', 'upperarm_l', 'l_upperarm', 'arm.l']);
-                boneMap.rightUpperArm = findBone(['rightarm', 'upperarm_r', 'r_upperarm', 'arm.r']);
-                boneMap.rightForeArm = findBone(['rightforearm', 'forearm_r', 'r_forearm']);
-                boneMap.leftUpLeg = findBone(['leftupleg', 'thigh_l', 'l_thigh']);
-                boneMap.rightUpLeg = findBone(['rightupleg', 'thigh_r', 'r_thigh']);
-                boneMap.leftLeg = findBone(['leftleg', 'shin_l', 'calf_l']);
-                boneMap.rightLeg = findBone(['rightleg', 'shin_r', 'calf_r']);
-                this.aiRig = Object.values(boneMap).some(Boolean) ? boneMap : null;
+                // Lưu khung bao gốc ngay ở tư thế nghỉ (bind pose) để tránh lệch chân khi đổi màu/chiều cao lúc đang nhảy đập
+                parsedObj.updateMatrixWorld(true);
+                this.aiCustomBaseBox = new THREE.Box3().setFromObject(parsedObj);
+                const rootInvForColor = new THREE.Matrix4().copy(parsedObj.matrixWorld).invert();
+                this.aiCustomMeshes.forEach((mesh) => {
+                    if (!mesh.userData) mesh.userData = {};
+                    mesh.userData._restToRootMat = new THREE.Matrix4().multiplyMatrices(rootInvForColor, mesh.matrixWorld);
+                });
 
+                // Nhận diện khung xương humanoid đa định dạng + fallback không gian
+                const rigRes = this._detectCustomRigBones(parsedObj);
+                this.aiRig = rigRes.rig;
+                this.aiCustomRigInfo = rigRes.info;
+
+                // Phân loại clip hoạt ảnh có chuyển động thật (bỏ qua clip tĩnh / T-pose)
                 this.aiHasPlayingClip = false;
                 if (animations.length > 0) {
                     this.aiCustomMixer = new THREE.AnimationMixer(parsedObj);
-                    const clip = animations[0];
-                    this.aiCustomMixer.clipAction(clip).play();
-                    this.aiHasPlayingClip = true;
+                    const clipRes = this._classifyCustomClips(parsedObj, animations);
+                    this.aiCustomActions = clipRes.actions;
+                    this.aiCustomMeta = {
+                        fileName,
+                        hasRig: !!this.aiRig,
+                        boneCount: rigRes.info.boneCount,
+                        totalCandidates: rigRes.info.totalCandidates,
+                        rigSource: rigRes.info.source,
+                        clipCount: clipRes.validCount,
+                        rawClipCount: animations.length,
+                        classifiedClips: clipRes.classifiedCount
+                    };
                 } else {
                     this.aiCustomMixer = null;
+                    this.aiCustomMeta = {
+                        fileName,
+                        hasRig: !!this.aiRig,
+                        boneCount: rigRes.info.boneCount,
+                        totalCandidates: rigRes.info.totalCandidates,
+                        rigSource: rigRes.info.source,
+                        clipCount: 0,
+                        rawClipCount: 0,
+                        classifiedClips: 0
+                    };
                 }
 
-                this.aiCustomMeta = { fileName, hasRig: !!this.aiRig, clipCount: animations.length };
+                const curDisplayTarget = (!this.activeOpponentOverride && this.lockerPreviewTarget === 'player') ? 'player' : 'ai';
+                const showCustomNow = !this.activeOpponentOverride && curDisplayTarget === slot;
                 this.aiGroup.add(this.aiCustomRoot);
-                if (this.aiDefaultRig) this.aiDefaultRig.root.visible = false;
-                this.updateCustomAIAppearance(cosmetics);
+                if (this.aiDefaultRig && curDisplayTarget === slot) this.aiDefaultRig.root.visible = !showCustomNow;
+                this.updateCustomModelAppearance(slot, cosmetics);
+                this.aiCustomRoot.visible = showCustomNow;
+                this.aiCustomMeta.armPose = this.aiCustomRigInfo ? this.aiCustomRigInfo.armPose : 'Xuôi tay';
+                const metaOut = this.aiCustomMeta;
+
+                if (this._activeCustomSlot !== curDisplayTarget) {
+                    this._useCustomSlot(curDisplayTarget);
+                    if (this.aiCustomRoot) this.aiCustomRoot.visible = !this.activeOpponentOverride;
+                    if (this.aiDefaultRig) this.aiDefaultRig.root.visible = !this.aiCustomRoot || !!this.activeOpponentOverride;
+                }
 
                 if (saveToCache) {
-                    await ModelCacheDB.set('custom_ai_model', { fileName, arrayBuffer });
+                    await ModelCacheDB.set(slot === 'player' ? 'custom_player_model' : 'custom_ai_model', { fileName, arrayBuffer });
                 }
-                return { ok: true, meta: this.aiCustomMeta };
+                return { ok: true, meta: metaOut };
             } catch (err) {
+                if (this._activeCustomSlot !== displayTarget) {
+                    this._useCustomSlot(displayTarget);
+                }
                 return { ok: false, error: err && err.message ? err.message : 'Không đọc được mô hình 3D.' };
             }
         },
 
         updateCustomAIAppearance(cosmetics) {
-            if (!this.aiCustomRoot || !this.aiCustomLoadedObj) return;
-            const cfg = (cosmetics && cosmetics.aiCustom) || { rotY: 0, height: 1.72, colorMode: 'auto_kit' };
-            const shirtPal = PALETTES.aiShirt.find((s) => s.id === cosmetics.aiShirt) || PALETTES.aiShirt[0];
+            return this.updateCustomModelAppearance('ai', cosmetics);
+        },
 
-            // Chuẩn hóa chiều cao và đưa đáy chân chạm sát mặt sân y = 0
-            this.aiCustomPivot.scale.set(1, 1, 1);
-            this.aiCustomPivot.position.set(0, 0, 0);
-            this.aiCustomLoadedObj.updateMatrixWorld(true);
-            const box = new THREE.Box3().setFromObject(this.aiCustomLoadedObj);
+        updateCustomModelAppearance(target, cosmetics) {
+            const slot = target === 'player' ? 'player' : 'ai';
+            const prevSlot = this._activeCustomSlot;
+            this._useCustomSlot(slot);
+            if (!this.aiCustomRoot || !this.aiCustomLoadedObj) {
+                if (prevSlot !== slot) this._useCustomSlot(prevSlot);
+                return;
+            }
+            const isPlayer = slot === 'player';
+            const cfg = (cosmetics && (isPlayer ? cosmetics.playerCustom : cosmetics.aiCustom)) || { rotY: 0, height: 1.72, colorMode: 'auto_kit' };
+            const shirtPal = isPlayer
+                ? findShirtPalette(cosmetics && cosmetics.playerShirt, true)
+                : (PALETTES.aiShirt.find((s) => s.id === (cosmetics && cosmetics.aiShirt)) || PALETTES.aiShirt[0]);
+
+            // Chuẩn hóa chiều cao và đưa đáy chân chạm sát mặt sân y = 0 theo khung bao gốc bind-pose
+            const box = (this.aiCustomBaseBox && !this.aiCustomBaseBox.isEmpty())
+                ? this.aiCustomBaseBox
+                : new THREE.Box3().setFromObject(this.aiCustomLoadedObj);
             const size = new THREE.Vector3();
             box.getSize(size);
             const h = Math.max(0.001, size.y);
@@ -3167,36 +4454,71 @@
             this.aiCustomPivot.position.set(0, -box.min.y * scale, 0);
             this.aiCustomYawGroup.rotation.y = THREE.MathUtils.degToRad(cfg.rotY || 0);
 
+            // Đồng bộ lại trục quay xương sau mỗi lần thay đổi rotY / chiều cao
+            this._refreshCustomRigAxes();
+            this._syncCustomAIRacket(cosmetics, slot);
+
             const mode = cfg.colorMode || 'auto_kit';
             const jerseyCol = new THREE.Color(shirtPal.hex);
-            const skinCol = new THREE.Color(cosmetics.aiGender === 'female' ? 0xe0ba9f : 0xd4a98b);
+            const skinCol = new THREE.Color((isPlayer ? cosmetics.playerGender : cosmetics.aiGender) === 'female' ? 0xe0ba9f : 0xd4a98b);
             const shortsCol = new THREE.Color(0x1a2636);
             const shoeCol = new THREE.Color(0xc8d2dc);
+            const hairCol = new THREE.Color(0x1f242d);
+
+            const baseMinY = box.min.y;
+            const baseSpanY = Math.max(0.001, box.max.y - baseMinY);
+
+            const origMatsProtected = new Set();
+            if (this.aiCustomOrigMaterials) {
+                this.aiCustomOrigMaterials.forEach((mat) => {
+                    const arr = Array.isArray(mat) ? mat : [mat];
+                    arr.forEach((m) => { if (m) origMatsProtected.add(m); });
+                });
+            }
 
             const replacedMats = new Set();
+            const tmpV = new THREE.Vector3();
+
             this.aiCustomMeshes.forEach((mesh) => {
                 const prevMat = mesh.material;
-                if (this.aiCustomTexture && mode === 'original') {
-                    mesh.material = new THREE.MeshStandardMaterial({
-                        map: this.aiCustomTexture,
-                        roughness: 0.72,
-                        metalness: 0.04
-                    });
+                const isSkinned = !!mesh.isSkinnedMesh;
+                const hasMorph = !!(mesh.geometry && mesh.geometry.morphAttributes && mesh.geometry.morphAttributes.position && mesh.geometry.morphAttributes.position.length > 0);
+
+                if (mode === 'original') {
+                    if (this.aiCustomTexture) {
+                        mesh.material = new THREE.MeshStandardMaterial({
+                            map: this.aiCustomTexture,
+                            roughness: 0.72,
+                            metalness: 0.04,
+                            skinning: isSkinned,
+                            morphTargets: hasMorph
+                        });
+                    } else if (this.aiCustomOrigMaterials && this.aiCustomOrigMaterials.has(mesh)) {
+                        const origMat = this.aiCustomOrigMaterials.get(mesh);
+                        mesh.material = origMat;
+                        const arr = Array.isArray(origMat) ? origMat : [origMat];
+                        arr.forEach((m) => {
+                            if (m && isSkinned && !m.skinning) {
+                                m.skinning = true;
+                                m.needsUpdate = true;
+                            }
+                        });
+                    }
                     if (prevMat && prevMat !== mesh.material) replacedMats.add(prevMat);
                     return;
                 }
+
                 if (mode === 'auto_kit' && mesh.geometry && mesh.geometry.attributes.position) {
                     const geo = mesh.geometry;
-                    if (!geo.boundingBox) geo.computeBoundingBox();
-                    const bb = geo.boundingBox;
-                    const minY = bb.min.y;
-                    const spanY = Math.max(0.001, bb.max.y - minY);
                     const posAttr = geo.attributes.position;
                     const colors = new Float32Array(posAttr.count * 3);
+                    const restToRoot = (mesh.userData && mesh.userData._restToRootMat) || null;
                     for (let i = 0; i < posAttr.count; i++) {
-                        const ny = (posAttr.getY(i) - minY) / spanY;
+                        tmpV.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+                        if (restToRoot) tmpV.applyMatrix4(restToRoot);
+                        const ny = (tmpV.y - baseMinY) / baseSpanY;
                         let col = skinCol;
-                        if (ny > 0.87) col = new THREE.Color(0x1f242d);
+                        if (ny > 0.87) col = hairCol;
                         else if (ny > 0.56 && ny < 0.83) col = jerseyCol;
                         else if (ny >= 0.36 && ny <= 0.56) col = shortsCol;
                         else if (ny < 0.08) col = shoeCol;
@@ -3208,14 +4530,18 @@
                     mesh.material = new THREE.MeshStandardMaterial({
                         vertexColors: true,
                         roughness: 0.78,
-                        metalness: 0.02
+                        metalness: 0.02,
+                        skinning: isSkinned,
+                        morphTargets: hasMorph
                     });
                     if (prevMat && prevMat !== mesh.material) replacedMats.add(prevMat);
                 } else if (mode === 'tint') {
                     mesh.material = new THREE.MeshStandardMaterial({
                         color: shirtPal.hex,
                         roughness: 0.72,
-                        metalness: 0.06
+                        metalness: 0.06,
+                        skinning: isSkinned,
+                        morphTargets: hasMorph
                     });
                     if (prevMat && prevMat !== mesh.material) replacedMats.add(prevMat);
                 }
@@ -3232,13 +4558,25 @@
                 replacedMats.forEach((mat) => {
                     const arr = Array.isArray(mat) ? mat : [mat];
                     arr.forEach((m) => {
-                        if (m && !stillUsed.has(m)) this._disposeMaterial(m, keep);
+                        if (m && !stillUsed.has(m) && !origMatsProtected.has(m)) {
+                            this._disposeMaterial(m, keep);
+                        }
                     });
                 });
+            }
+            if (prevSlot !== slot) {
+                this._useCustomSlot(prevSlot);
             }
         },
 
         async resetCustomAIModel() {
+            return this.resetCustomModel('ai');
+        },
+
+        async resetCustomModel(target) {
+            const slot = target === 'player' ? 'player' : 'ai';
+            const displayTarget = (!this.activeOpponentOverride && this.lockerPreviewTarget === 'player') ? 'player' : 'ai';
+            this._useCustomSlot(slot);
             if (this.aiCustomMixer) {
                 this.aiCustomMixer.stopAllAction();
                 if (this.aiCustomLoadedObj) {
@@ -3246,25 +4584,38 @@
                 }
                 this.aiCustomMixer = null;
             }
+            this.aiCustomActions = null;
+            this.aiCustomActiveAction = null;
+            this.aiCustomActiveState = 'idle';
+            this.aiCustomPoseState = null;
+            this.aiCustomLastSwingTimer = 0;
             this.aiHasPlayingClip = false;
             if (this.aiCustomRoot) {
+                this._disposeCustomAIRacket();
+                this._aiCustomRArmDrop = null;
                 this.aiGroup.remove(this.aiCustomRoot);
-                this._disposeObject3D(this.aiCustomRoot);
+                this._disposeCustomAIRootResources();
                 this.aiCustomRoot = null;
                 this.aiCustomPivot = null;
                 this.aiCustomYawGroup = null;
                 this.aiCustomLoadedObj = null;
+                this.aiCustomBaseBox = null;
                 this.aiCustomMeshes = [];
                 this.aiCustomMeta = null;
+                this.aiCustomRigInfo = null;
                 this.aiRig = null;
             }
             if (this.aiCustomTexture) {
                 this.aiCustomTexture.dispose();
                 this.aiCustomTexture = null;
             }
-            if (this.aiDefaultRig) this.aiDefaultRig.root.visible = true;
-            await ModelCacheDB.remove('custom_ai_model');
-            await ModelCacheDB.remove('custom_ai_tex');
+            if (displayTarget === slot) {
+                if (this.aiDefaultRig) this.aiDefaultRig.root.visible = true;
+            } else {
+                this._useCustomSlot(displayTarget);
+            }
+            await ModelCacheDB.remove(slot === 'player' ? 'custom_player_model' : 'custom_ai_model');
+            await ModelCacheDB.remove(slot === 'player' ? 'custom_player_tex' : 'custom_ai_tex');
         },
 
         updateServiceZoneSize(isDoubles) {
@@ -3324,7 +4675,7 @@
 
         _buildExtraRig(gender, shirtId) {
             const isFemale = gender === 'female';
-            const shirtPal = PALETTES.aiShirt.find((s) => s.id === shirtId) || PALETTES.aiShirt[0];
+            const shirtPal = findShirtPalette(shirtId, false);
             const jerseyTex = TextureModule.createJerseyTexture(shirtPal.hex, isFemale);
             const shirtMat = new THREE.MeshStandardMaterial({
                 map: jerseyTex,
@@ -4074,7 +5425,7 @@
             x: -0.9, z: -3.8, vx: 0, vz: 0,
             jumpY: 0, jumpVy: 0,
             stamina: 1.0, reactionTimer: 0,
-            swingTimer: 0, facingY: 0,
+            swingTimer: 0, swingDur: 0.30, swingKind: 'ready', facingY: 0,
             consecutiveSmashes: 0,
             lastTargetX: 0,
             targetX: 0, targetZ: -3.6,
@@ -4117,8 +5468,8 @@
         actors: {}, // Các VĐV phụ (2v2 Offline + Online 1v1/2v2): { [slotId]: state }
 
         locker: {
-            tab: 'character',
-            focus: 'character',
+            tab: 'player',
+            focus: 'player',
             yaw: 0.48,
             pitch: 0.14,
             dist: 3.65,
@@ -4196,7 +5547,8 @@
                 'settings-badge', 'settings-title', 'settings-online-note', 'settings-ingame-row',
                 'over-badge', 'over-title', 'over-score-summary', 'over-rematch-status',
                 'locker-change-toast', 'locker-toast-dot', 'locker-toast-main', 'locker-toast-sub',
-                'locker-loadout-strip', 'custom-ai-status', 'custom-ai-controls', 'val-ai-height', 'range-ai-height'
+                'locker-loadout-strip', 'custom-ai-status', 'custom-ai-controls', 'val-ai-height', 'range-ai-height',
+                'custom-player-status', 'custom-player-controls', 'val-player-height', 'range-player-height'
             ];
             ids.forEach((id) => {
                 this._dom[id] = document.getElementById(id);
@@ -4205,19 +5557,45 @@
 
         async _loadCachedCustomModel() {
             try {
-                const cached = await ModelCacheDB.get('custom_ai_model');
-                if (cached && cached.arrayBuffer && cached.fileName) {
-                    const res = await SceneModule.loadCustomAIModel(cached.fileName, cached.arrayBuffer, this.data.cosmetics, false);
+                const cachedAi = await ModelCacheDB.get('custom_ai_model');
+                if (cachedAi && cachedAi.arrayBuffer && cachedAi.fileName) {
+                    const res = await SceneModule.loadCustomModel('ai', cachedAi.fileName, cachedAi.arrayBuffer, this.data.cosmetics, false);
                     if (res.ok) {
                         this._dom['custom-ai-status'].className = 'custom-model-status ok';
-                        this._dom['custom-ai-status'].innerHTML = `Đã khôi phục <b>${this._escapeHtml(cached.fileName)}</b> (${res.meta.hasRig ? 'Có khung xương Rig' : 'Tĩnh'}).`;
+                        this._dom['custom-ai-status'].innerHTML = `Đã khôi phục <b>${this._escapeHtml(cachedAi.fileName)}</b> (${this._formatCustomMetaLabel(res.meta)}).`;
                         this._dom['custom-ai-controls'].style.display = 'flex';
+                        this._syncLockerPreviews();
+                    }
+                }
+                const cachedPlayer = await ModelCacheDB.get('custom_player_model');
+                if (cachedPlayer && cachedPlayer.arrayBuffer && cachedPlayer.fileName) {
+                    const res = await SceneModule.loadCustomModel('player', cachedPlayer.fileName, cachedPlayer.arrayBuffer, this.data.cosmetics, false);
+                    if (res.ok) {
+                        this._dom['custom-player-status'].className = 'custom-model-status ok';
+                        this._dom['custom-player-status'].innerHTML = `Đã khôi phục <b>${this._escapeHtml(cachedPlayer.fileName)}</b> (${this._formatCustomMetaLabel(res.meta)}).`;
+                        this._dom['custom-player-controls'].style.display = 'flex';
                         this._syncLockerPreviews();
                     }
                 }
             } catch (e) {
                 // Không làm gián đoạn game nếu không đọc được bộ nhớ đệm
             }
+        },
+
+        _formatCustomMetaLabel(meta) {
+            if (!meta) return 'Không rõ';
+            const parts = [];
+            if (meta.hasRig) {
+                parts.push(`Rig ${meta.boneCount || 0} xương`);
+                if (meta.rigSource && meta.rigSource !== 'None') parts.push(meta.rigSource);
+                if (meta.armPose) parts.push(meta.armPose);
+            } else {
+                parts.push('Chưa nhận diện được xương');
+            }
+            if ((meta.clipCount || 0) > 0) {
+                parts.push(`${meta.clipCount} clip`);
+            }
+            return parts.join(' • ');
         },
 
         _escapeHtml(str) {
@@ -4405,7 +5783,9 @@
                 this._syncLockerPoseBtns(SceneModule.lockerPreviewRun ? 'run' : 'idle');
             });
             document.getElementById('lk-pose-smash').addEventListener('click', () => {
-                SceneModule.lockerPreviewSmashTimer = 0.55;
+                SceneModule.lockerPreviewSmashDur = 0.72;
+                SceneModule.lockerPreviewSwingKind = 'smash';
+                SceneModule.lockerPreviewSmashTimer = 0.72;
                 AudioModule.playHit('smash', true);
                 this._syncLockerPoseBtns('smash');
             });
@@ -4414,9 +5794,9 @@
                 e.currentTarget.classList.toggle('active', this.locker.autoSpin);
             });
             document.getElementById('lk-btn-resetcam').addEventListener('click', () => {
-                this.locker.yaw = 0.48;
-                this.locker.pitch = 0.14;
-                this.locker.dist = this.locker.focus === 'court' ? 14.5 : (this.locker.focus === 'racket' ? 2.1 : 3.65);
+                this.locker.yaw = this.locker.focus === 'racket' ? 0.62 : 0.48;
+                this.locker.pitch = this.locker.focus === 'court' ? 0.44 : (this.locker.focus === 'racket' ? 0.16 : 0.14);
+                this.locker.dist = this.locker.focus === 'court' ? 14.5 : (this.locker.focus === 'racket' ? 2.15 : 3.65);
             });
 
             this._bindChoiceGroup('choice-player-gender', 'pgender', (val) => {
@@ -4457,7 +5837,7 @@
                     const res = await SceneModule.loadCustomAIModel(file.name, buf, this.data.cosmetics, true);
                     if (res.ok) {
                         this._dom['custom-ai-status'].className = 'custom-model-status ok';
-                        this._dom['custom-ai-status'].innerHTML = `Đã gắn <b>${this._escapeHtml(file.name)}</b> (${res.meta.hasRig ? 'Có khung xương Rig' : 'Tĩnh'}).`;
+                        this._dom['custom-ai-status'].innerHTML = `Đã gắn <b>${this._escapeHtml(file.name)}</b> (${this._formatCustomMetaLabel(res.meta)}).`;
                         this._dom['custom-ai-controls'].style.display = 'flex';
                         this._syncLockerPreviews();
                         this._showLockerToast('Đã nhập mô hình AI 3D', file.name, '#2bb084');
@@ -4480,14 +5860,9 @@
                     (tex) => {
                         URL.revokeObjectURL(url);
                         tex.encoding = THREE.sRGBEncoding;
-                        const oldCustomTex = SceneModule.aiCustomTexture;
-                        SceneModule.aiCustomTexture = tex;
                         this.data.cosmetics.aiCustom.colorMode = 'original';
                         StorageModule.save(this.data);
-                        SceneModule.updateCustomAIAppearance(this.data.cosmetics);
-                        if (oldCustomTex && oldCustomTex !== tex) {
-                            oldCustomTex.dispose();
-                        }
+                        SceneModule.setCustomModelTexture('ai', tex, this.data.cosmetics);
                         this._syncLockerPreviews();
                         this._showLockerToast('Đã gắn Texture rời', file.name, '#2e99c9');
                     },
@@ -4525,10 +5900,98 @@
                 this._syncLockerPreviews();
             });
             document.getElementById('btn-ai-test-smash').addEventListener('click', () => {
-                SceneModule.lockerPreviewSmashTimer = 0.55;
+                SceneModule.lockerPreviewSmashDur = 0.72;
+                SceneModule.lockerPreviewSwingKind = 'smash';
+                SceneModule.lockerPreviewSmashTimer = 0.72;
                 AudioModule.playHit('smash', true);
             });
             document.getElementById('btn-ai-test-run').addEventListener('click', () => {
+                SceneModule.lockerPreviewRun = !SceneModule.lockerPreviewRun;
+                this._syncLockerPoseBtns(SceneModule.lockerPreviewRun ? 'run' : 'idle');
+            });
+
+            // Custom Player model upload
+            document.getElementById('btn-player-upload').addEventListener('click', () => document.getElementById('input-player-model').click());
+            document.getElementById('btn-player-tex').addEventListener('click', () => document.getElementById('input-player-tex').click());
+            document.getElementById('input-player-model').addEventListener('change', async (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                this._dom['custom-player-status'].className = 'custom-model-status';
+                this._dom['custom-player-status'].textContent = 'Đang nạp mô hình 3D...';
+                try {
+                    const buf = await file.arrayBuffer();
+                    const res = await SceneModule.loadCustomModel('player', file.name, buf, this.data.cosmetics, true);
+                    if (res.ok) {
+                        this._dom['custom-player-status'].className = 'custom-model-status ok';
+                        this._dom['custom-player-status'].innerHTML = `Đã gắn <b>${this._escapeHtml(file.name)}</b> (${this._formatCustomMetaLabel(res.meta)}).`;
+                        this._dom['custom-player-controls'].style.display = 'flex';
+                        this._syncLockerPreviews();
+                        this._showLockerToast('Đã nhập mô hình Người chơi 3D', file.name, '#2bb084');
+                    } else {
+                        this._dom['custom-player-status'].className = 'custom-model-status err';
+                        this._dom['custom-player-status'].textContent = 'Lỗi: ' + res.error;
+                    }
+                } catch (err) {
+                    this._dom['custom-player-status'].className = 'custom-model-status err';
+                    this._dom['custom-player-status'].textContent = 'Không thể đọc tệp đã chọn.';
+                }
+                e.target.value = '';
+            });
+            document.getElementById('input-player-tex').addEventListener('change', (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                const url = URL.createObjectURL(file);
+                new THREE.TextureLoader().load(
+                    url,
+                    (tex) => {
+                        URL.revokeObjectURL(url);
+                        tex.encoding = THREE.sRGBEncoding;
+                        this.data.cosmetics.playerCustom.colorMode = 'original';
+                        StorageModule.save(this.data);
+                        SceneModule.setCustomModelTexture('player', tex, this.data.cosmetics);
+                        this._syncLockerPreviews();
+                        this._showLockerToast('Đã gắn Texture rời', file.name, '#2e99c9');
+                    },
+                    undefined,
+                    () => {
+                        URL.revokeObjectURL(url);
+                        this._showLockerToast('Lỗi nạp Texture rời', file.name, '#d46060');
+                    }
+                );
+                e.target.value = '';
+            });
+            document.getElementById('btn-player-reset').addEventListener('click', async () => {
+                await SceneModule.resetCustomModel('player');
+                this._dom['custom-player-status'].className = 'custom-model-status';
+                this._dom['custom-player-status'].innerHTML = 'Đang dùng nhân vật mặc định. Chọn <b>base_mesh.fbx</b> (hoặc .glb/.gltf) — game sẽ <b>tự phối đồ cầu lông</b> &amp; <b>tự điều khiển khung xương</b> đánh cầu!';
+                this._dom['custom-player-controls'].style.display = 'none';
+                this._syncLockerPreviews();
+            });
+            document.getElementById('range-player-height').addEventListener('input', (e) => {
+                this.data.cosmetics.playerCustom.height = Number(e.target.value);
+                this._dom['val-player-height'].textContent = Number(e.target.value).toFixed(2) + 'm';
+                StorageModule.save(this.data);
+                SceneModule.updateCustomModelAppearance('player', this.data.cosmetics);
+            });
+            this._bindChoiceGroup('choice-player-rot', 'rot', (val) => {
+                this.data.cosmetics.playerCustom.rotY = Number(val);
+                StorageModule.save(this.data);
+                SceneModule.updateCustomModelAppearance('player', this.data.cosmetics);
+                this._syncLockerPreviews();
+            });
+            this._bindChoiceGroup('choice-player-colormode', 'cmode', (val) => {
+                this.data.cosmetics.playerCustom.colorMode = val;
+                StorageModule.save(this.data);
+                SceneModule.updateCustomModelAppearance('player', this.data.cosmetics);
+                this._syncLockerPreviews();
+            });
+            document.getElementById('btn-player-test-smash').addEventListener('click', () => {
+                SceneModule.lockerPreviewSmashDur = 0.72;
+                SceneModule.lockerPreviewSwingKind = 'smash';
+                SceneModule.lockerPreviewSmashTimer = 0.72;
+                AudioModule.playHit('smash', true);
+            });
+            document.getElementById('btn-player-test-run').addEventListener('click', () => {
                 SceneModule.lockerPreviewRun = !SceneModule.lockerPreviewRun;
                 this._syncLockerPoseBtns(SceneModule.lockerPreviewRun ? 'run' : 'idle');
             });
@@ -4886,6 +6349,10 @@
             if (window.OnlineBackend) window.OnlineBackend.unwatchOpenRooms();
             this.online.active = false;
             this.match.format = this.data.matchFormat || '1v1';
+            if (SceneModule.lockerPreviewTarget !== null) {
+                SceneModule.lockerPreviewTarget = null;
+                SceneModule.applyCosmetics(this.data.cosmetics);
+            }
             SceneModule.clearExtraActors();
             SceneModule.updateServiceZoneSize(false);
             this._syncMenuStats();
@@ -4894,11 +6361,14 @@
         },
 
         openLocker() {
+            const tab = (this.locker.tab === 'ai' || this.locker.tab === 'court') ? this.locker.tab : 'player';
             SceneModule.activeOpponentOverride = null;
+            SceneModule.lockerPreviewTarget = tab === 'ai' ? 'ai' : 'player';
             SceneModule.clearExtraActors();
             SceneModule.applyCosmetics(this.data.cosmetics);
             this._syncLockerPreviews();
             this.openOverlay('locker');
+            this._setLockerTab(tab);
         },
 
         openSettings(inGame) {
@@ -5165,6 +6635,10 @@
         startMatch() {
             this._clearMatchTimers(true);
             this.online.active = false;
+            if (SceneModule.lockerPreviewTarget !== null) {
+                SceneModule.lockerPreviewTarget = null;
+                SceneModule.applyCosmetics(this.data.cosmetics);
+            }
             this.match.format = this.data.matchFormat || '1v1';
             this.match.playerScore = 0;
             this.match.aiScore = 0;
@@ -5604,7 +7078,9 @@
                         s.incomingSmash = false;
                         s.netClipped = false;
                         s.hitCooldown = 0.24;
-                        a.swingTimer = 0.28;
+                        a.swingKind = dec.kind || 'serve_short';
+                        a.swingDur = 0.30;
+                        a.swingTimer = 0.30;
                         a.lastTargetX = dec.targetX;
                         this.match.phase = 'rally';
                         this._cachedLanding = PhysicsModule.predictLanding(s.pos, s.vel);
@@ -5750,7 +7226,9 @@
 
                             if ((wasIncomingSmash && Math.random() < smashMissProb) || fastShotWhiff) {
                                 a.missForShotId = s.shotId;
-                                a.swingTimer = 0.26;
+                                a.swingKind = 'miss';
+                                a.swingDur = 0.28;
+                                a.swingTimer = 0.28;
                                 a.reactionTimer = prof.hitRecovery + 0.18;
                                 a.stamina = Math.max(0.08, a.stamina - 0.09);
                             } else {
@@ -5768,7 +7246,9 @@
                                 s.netClipped = false;
                                 s.hitCooldown = 0.24;
                                 a.lastTargetX = dec.targetX;
-                                a.swingTimer = s.incomingSmash ? 0.36 : 0.26;
+                                a.swingKind = dec.kind || 'clear';
+                                a.swingDur = s.incomingSmash ? 0.54 : 0.30;
+                                a.swingTimer = a.swingDur;
                                 a.reactionTimer = prof.hitRecovery + (stretched ? 0.16 : 0);
                                 a.stamina = Math.max(0.08, a.stamina - (stretched ? 0.13 : 0.065));
                                 if (s.incomingSmash) {
@@ -6332,7 +7812,11 @@
                 }
                 const targetPos = this.locker.focus === 'court'
                     ? SceneModule._tmpV3.set(-1.4, 0.9, -0.5)
-                    : (this.locker.focus === 'racket' ? SceneModule._tmpV3.set(-0.35, 1.38, -0.85) : SceneModule._tmpV3.set(-0.42, 1.05, -0.80));
+                    : (this.locker.focus === 'racket'
+                        ? SceneModule._tmpV3.set(-0.32, 1.32, -0.82)
+                        : (this.locker.focus === 'ai'
+                            ? SceneModule._tmpV3.set(-0.42, 1.05, -0.80)
+                            : SceneModule._tmpV3.set(-0.42, 1.05, -0.80)));
                 const d = this.locker.dist;
                 const cx = targetPos.x + Math.sin(this.locker.yaw) * Math.cos(this.locker.pitch) * d;
                 const cy = Math.max(0.55, targetPos.y + Math.sin(this.locker.pitch) * d + 0.12);
@@ -6538,12 +8022,40 @@
                 });
             };
 
+            makeSwatchGroup('swatch-player', PALETTES.playerShirt, () => this.data.cosmetics.playerShirt, (id, oldN, newN, hex) => {
+                this.data.cosmetics.playerShirt = id;
+                StorageModule.save(this.data);
+                SceneModule.applyCosmetics(this.data.cosmetics);
+                this._syncLockerPreviews();
+                this._showLockerToast('Đã đổi màu áo đấu của bạn', `${oldN} → ${newN}`, hex);
+            });
             makeSwatchGroup('swatch-ai', PALETTES.aiShirt, () => this.data.cosmetics.aiShirt, (id, oldN, newN, hex) => {
                 this.data.cosmetics.aiShirt = id;
                 StorageModule.save(this.data);
                 SceneModule.applyCosmetics(this.data.cosmetics);
                 this._syncLockerPreviews();
                 this._showLockerToast('Đã đổi màu áo đấu AI', `${oldN} → ${newN}`, hex);
+            });
+            makeSwatchGroup('swatch-ai-racket', PALETTES.racket, () => this.data.cosmetics.aiRacket, (id, oldN, newN, hex) => {
+                this.data.cosmetics.aiRacket = id;
+                StorageModule.save(this.data);
+                SceneModule.applyCosmetics(this.data.cosmetics);
+                this._syncLockerPreviews();
+                this._showLockerToast('Đã đổi khung vợt AI', `${oldN} → ${newN}`, hex);
+            });
+            makeSwatchGroup('swatch-ai-string', PALETTES.strings, () => this.data.cosmetics.aiStrings, (id, oldN, newN, hex) => {
+                this.data.cosmetics.aiStrings = id;
+                StorageModule.save(this.data);
+                SceneModule.applyCosmetics(this.data.cosmetics);
+                this._syncLockerPreviews();
+                this._showLockerToast('Đã đổi màu dây cước AI', `${oldN} → ${newN}`, hex);
+            }, 'string-disc');
+            makeSwatchGroup('swatch-ai-wristband', PALETTES.wristband, () => this.data.cosmetics.aiWristband, (id, oldN, newN, hex) => {
+                this.data.cosmetics.aiWristband = id;
+                StorageModule.save(this.data);
+                SceneModule.applyCosmetics(this.data.cosmetics);
+                this._syncLockerPreviews();
+                this._showLockerToast('Đã đổi băng cổ tay AI', `${oldN} → ${newN}`, hex);
             });
             makeSwatchGroup('swatch-racket', PALETTES.racket, () => this.data.cosmetics.racket, (id, oldN, newN, hex) => {
                 this.data.cosmetics.racket = id;
@@ -6576,29 +8088,43 @@
         },
 
         _setLockerTab(tab) {
-            this.locker.tab = tab;
+            const validTab = (tab === 'ai' || tab === 'court') ? tab : 'player';
+            this.locker.tab = validTab;
             document.querySelectorAll('#locker-tabs .locker-tab-btn').forEach((b) => {
-                b.classList.toggle('active', b.dataset.ltab === tab);
+                b.classList.toggle('active', b.dataset.ltab === validTab);
             });
             document.querySelectorAll('.locker-pane').forEach((p) => p.classList.remove('active'));
-            document.getElementById('locker-pane-' + tab).classList.add('active');
-            this._setLockerFocus(tab);
+            const pane = document.getElementById('locker-pane-' + validTab);
+            if (pane) pane.classList.add('active');
+            this._setLockerFocus(validTab);
         },
 
         _setLockerFocus(focus) {
-            this.locker.focus = focus;
+            const validFocus = (focus === 'racket' || focus === 'ai' || focus === 'court') ? focus : 'player';
+            this.locker.focus = validFocus;
             document.querySelectorAll('#locker-toolbar [data-focus]').forEach((b) => {
-                b.classList.toggle('active', b.dataset.focus === focus);
+                b.classList.toggle('active', b.dataset.focus === validFocus);
             });
-            if (focus === 'court') {
+            const nextTarget = validFocus === 'ai'
+                ? 'ai'
+                : (validFocus === 'court' ? (this.locker.tab === 'ai' ? 'ai' : 'player') : 'player');
+            if (this.mode === 'locker' || SceneModule.lockerPreviewTarget !== null) {
+                if (SceneModule.lockerPreviewTarget !== nextTarget) {
+                    SceneModule.lockerPreviewTarget = nextTarget;
+                    SceneModule.applyCosmetics(this.data.cosmetics);
+                }
+            }
+            if (validFocus === 'court') {
                 this.locker.dist = 14.5;
                 this.locker.pitch = 0.44;
-            } else if (focus === 'racket') {
+            } else if (validFocus === 'racket') {
                 this.locker.dist = 2.15;
                 this.locker.pitch = 0.16;
+                this.locker.yaw = 0.62;
             } else {
                 this.locker.dist = 3.65;
                 this.locker.pitch = 0.14;
+                this.locker.yaw = 0.48;
             }
         },
 
@@ -6623,10 +8149,14 @@
             const c = this.data.cosmetics;
             const hexOf = (v) => typeof v === 'number' ? '#' + v.toString(16).padStart(6, '0') : v;
 
+            const plShirt = findShirtPalette(c.playerShirt, true);
             const aiShirt = PALETTES.aiShirt.find((x) => x.id === c.aiShirt) || PALETTES.aiShirt[0];
             const rk = PALETTES.racket.find((x) => x.id === c.racket) || PALETTES.racket[0];
             const st = PALETTES.strings.find((x) => x.id === c.strings) || PALETTES.strings[0];
             const wb = PALETTES.wristband.find((x) => x.id === c.wristband) || PALETTES.wristband[0];
+            const aiRk = PALETTES.racket.find((x) => x.id === c.aiRacket) || PALETTES.racket[0];
+            const aiSt = PALETTES.strings.find((x) => x.id === c.aiStrings) || PALETTES.strings[0];
+            const aiWb = PALETTES.wristband.find((x) => x.id === c.aiWristband) || PALETTES.wristband[0];
             const ct = PALETTES.court.find((x) => x.id === c.court) || PALETTES.court[0];
 
             const syncCards = (id, cur) => {
@@ -6634,32 +8164,53 @@
                     btn.classList.toggle('active', btn.dataset.id === cur);
                 });
             };
+            syncCards('swatch-player', plShirt.id);
             syncCards('swatch-ai', c.aiShirt);
             syncCards('swatch-racket', c.racket);
             syncCards('swatch-string', c.strings);
             syncCards('swatch-wristband', c.wristband);
+            syncCards('swatch-ai-racket', c.aiRacket);
+            syncCards('swatch-ai-string', c.aiStrings);
+            syncCards('swatch-ai-wristband', c.aiWristband);
             syncCards('swatch-court', c.court);
 
             this._setChoiceActive('choice-player-gender', 'pgender', c.playerGender);
             this._setChoiceActive('choice-ai-gender', 'aigender', c.aiGender);
             this._setChoiceActive('choice-venue', 'venue', c.venue);
+            this._setChoiceActive('choice-player-rot', 'rot', c.playerCustom.rotY);
+            this._setChoiceActive('choice-player-colormode', 'cmode', c.playerCustom.colorMode);
+            document.getElementById('range-player-height').value = c.playerCustom.height;
+            document.getElementById('val-player-height').textContent = Number(c.playerCustom.height).toFixed(2) + 'm';
             this._setChoiceActive('choice-ai-rot', 'rot', c.aiCustom.rotY);
             this._setChoiceActive('choice-ai-colormode', 'cmode', c.aiCustom.colorMode);
             document.getElementById('range-ai-height').value = c.aiCustom.height;
             document.getElementById('val-ai-height').textContent = Number(c.aiCustom.height).toFixed(2) + 'm';
 
-            document.getElementById('tag-player-gender').textContent = c.playerGender === 'female' ? 'Nữ' : 'Nam';
+            const isPlFem = c.playerGender === 'female';
+            const isFem = c.aiGender === 'female';
+            const plMeta = SceneModule.getCustomModelMeta('player');
+            const aiMeta = SceneModule.getCustomModelMeta('ai');
+            document.getElementById('tag-player-gender').textContent = isPlFem ? 'Nữ' : 'Nam';
+            document.getElementById('tag-player-shirt').textContent = plShirt.name;
+            document.getElementById('tag-ai-gender').textContent = isFem ? 'Nữ' : 'Nam';
             document.getElementById('tag-ai-shirt').textContent = aiShirt.name;
             document.getElementById('tag-racket').textContent = rk.name;
             document.getElementById('tag-string').textContent = st.name;
             document.getElementById('tag-wristband').textContent = wb.name;
+            document.getElementById('tag-ai-racket').textContent = aiRk.name;
+            document.getElementById('tag-ai-string').textContent = aiSt.name;
+            document.getElementById('tag-ai-wristband').textContent = aiWb.name;
             document.getElementById('tag-court').textContent = ct.name;
 
-            const isFem = c.aiGender === 'female';
+            document.getElementById('lk-pl-title').textContent = `Tay vợt của bạn • ${isPlFem ? 'Nữ' : 'Nam'}`;
+            document.getElementById('lk-pl-shirt-dot').style.background = hexOf(plShirt.hex);
+            document.getElementById('lk-pl-shirt-name').textContent = `Áo đấu: ${plShirt.name}`;
+            document.getElementById('lk-pl-model-note').textContent = plMeta ? `Tùy chỉnh: ${plMeta.fileName}` : 'Model 3D Online + FPV';
+
             document.getElementById('lk-ath-title').textContent = `${isFem ? 'VĐV Nữ' : 'VĐV Nam'} • ${isFem ? '#07' : '#01'}`;
             document.getElementById('lk-ath-shirt-dot').style.background = hexOf(aiShirt.hex);
             document.getElementById('lk-ath-shirt-name').textContent = `Áo đấu: ${aiShirt.name}`;
-            document.getElementById('lk-ath-model-note').textContent = SceneModule.aiCustomMeta ? `Tùy chỉnh: ${SceneModule.aiCustomMeta.fileName}` : 'Nhân vật mặc định 3D';
+            document.getElementById('lk-ath-model-note').textContent = aiMeta ? `Tùy chỉnh: ${aiMeta.fileName}` : 'Nhân vật mặc định 3D';
 
             document.getElementById('lk-rk-frame-dot').style.background = hexOf(rk.hex);
             document.getElementById('lk-rk-frame-name').textContent = `Khung: ${rk.name}`;
@@ -6668,6 +8219,13 @@
             document.getElementById('lk-rk-wrist-dot').style.background = hexOf(wb.hex);
             document.getElementById('lk-rk-wrist-name').textContent = `Cổ tay: ${wb.name}`;
 
+            document.getElementById('lk-ai-rk-frame-dot').style.background = hexOf(aiRk.hex);
+            document.getElementById('lk-ai-rk-frame-name').textContent = `Khung: ${aiRk.name}`;
+            document.getElementById('lk-ai-rk-str-dot').style.background = hexOf(aiSt.hex);
+            document.getElementById('lk-ai-rk-str-name').textContent = `Dây cước: ${aiSt.name}`;
+            document.getElementById('lk-ai-rk-wrist-dot').style.background = hexOf(aiWb.hex);
+            document.getElementById('lk-ai-rk-wrist-name').textContent = `Cổ tay: ${aiWb.name}`;
+
             document.getElementById('lk-ct-venue-title').textContent = c.venue === 'outdoor' ? 'Sân Ngoài Trời' : 'Sân Trong Nhà';
             document.getElementById('lk-ct-mat-dot').style.background = ct.hex;
             document.getElementById('lk-ct-mat-name').textContent = `Thảm: ${ct.name}`;
@@ -6675,6 +8233,17 @@
             document.getElementById('lk-ct-outer-name').textContent = `Viền thảm: ${ct.outer.toUpperCase()}`;
 
             // Minh họa SVG trực quan trong các thẻ Tủ đồ
+            document.getElementById('lk-svg-player').innerHTML = `
+                <svg viewBox="0 0 80 90" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="40" cy="19" r="10" fill="${isPlFem ? '#e0ba9f' : '#d4a98b'}"/>
+                    <path d="M29 19 C29 8, 51 8, 51 19 L51 14 C46 7, 34 7, 29 14 Z" fill="#1e242e"/>
+                    ${isPlFem ? '<circle cx="51" cy="21" r="4.5" fill="#1e242e"/>' : ''}
+                    <rect x="29" y="13" width="22" height="3.2" rx="1.6" fill="${hexOf(plShirt.hex)}"/>
+                    <path d="M24 31 L56 31 L52 60 L28 60 Z" fill="${hexOf(plShirt.hex)}"/>
+                    <text x="40" y="49" text-anchor="middle" fill="#e6edf5" font-size="11" font-weight="800" font-family="sans-serif">P1</text>
+                    <path d="M27 60 L53 60 L${isPlFem ? '58 76 L22 76' : '51 76 L29 76'} Z" fill="#182436"/>
+                </svg>`;
+
             document.getElementById('lk-svg-athlete').innerHTML = `
                 <svg viewBox="0 0 80 90" xmlns="http://www.w3.org/2000/svg">
                     <circle cx="40" cy="19" r="10" fill="${isFem ? '#e0ba9f' : '#d4a98b'}"/>
@@ -6695,6 +8264,15 @@
                     <rect x="31" y="78" width="18" height="6" rx="3" fill="${hexOf(wb.hex)}"/>
                 </svg>`;
 
+            document.getElementById('lk-svg-ai-racket').innerHTML = `
+                <svg viewBox="0 0 80 90" xmlns="http://www.w3.org/2000/svg">
+                    <ellipse cx="40" cy="30" rx="19" ry="24" fill="rgba(12,18,28,0.35)" stroke="${hexOf(aiRk.hex)}" stroke-width="4"/>
+                    <path d="M26 20 H54 M23 30 H57 M26 40 H54 M33 10 V50 M40 6 V54 M47 10 V50" stroke="${hexOf(aiSt.hex)}" stroke-width="1.3" opacity="0.88"/>
+                    <line x1="40" y1="54" x2="40" y2="73" stroke="#2f3b4c" stroke-width="3.5"/>
+                    <rect x="35" y="70" width="10" height="16" rx="2" fill="#18202c"/>
+                    <rect x="31" y="78" width="18" height="6" rx="3" fill="${hexOf(aiWb.hex)}"/>
+                </svg>`;
+
             document.getElementById('lk-svg-court').innerHTML = `
                 <svg viewBox="0 0 80 90" xmlns="http://www.w3.org/2000/svg">
                     <rect x="8" y="8" width="64" height="74" rx="6" fill="${ct.outer}"/>
@@ -6707,9 +8285,10 @@
                 </svg>`;
 
             this._dom['locker-loadout-strip'].innerHTML = [
-                { label: aiShirt.name, color: hexOf(aiShirt.hex), tab: 'character' },
-                { label: rk.name, color: hexOf(rk.hex), tab: 'racket' },
-                { label: st.name, color: hexOf(st.hex), tab: 'racket' },
+                { label: `Bạn: ${plShirt.name}`, color: hexOf(plShirt.hex), tab: 'player' },
+                { label: rk.name, color: hexOf(rk.hex), tab: 'player' },
+                { label: st.name, color: hexOf(st.hex), tab: 'player' },
+                { label: `AI: ${aiShirt.name}`, color: hexOf(aiShirt.hex), tab: 'ai' },
                 { label: ct.name, color: ct.hex, tab: 'court' }
             ].map((chip) => `<button type="button" class="lk-loadout-chip" data-gotab="${chip.tab}"><span class="lk-dot" style="background:${chip.color};"></span>${chip.label}</button>`).join('');
             this._dom['locker-loadout-strip'].querySelectorAll('[data-gotab]').forEach((b) => {
@@ -6776,7 +8355,7 @@
             return {
                 uid: this.online.uid,
                 name,
-                shirt: this.data.cosmetics.aiShirt || 'coral',
+                shirt: this.data.cosmetics.playerShirt || 'sky',
                 gender: this.data.cosmetics.playerGender || 'male'
             };
         },
@@ -6813,6 +8392,10 @@
         },
 
         async openOnlineLobby() {
+            if (SceneModule.lockerPreviewTarget !== null) {
+                SceneModule.lockerPreviewTarget = null;
+                SceneModule.applyCosmetics(this.data.cosmetics);
+            }
             this.openOverlay('online');
             document.getElementById('online-view-lobby').style.display = 'flex';
             document.getElementById('online-view-room').style.display = 'none';
@@ -7001,7 +8584,7 @@
         _renderOnlineRoomSlots(room) {
             const is2v2 = room.format === '2v2';
             const hexOf = (id) => {
-                const pal = PALETTES.aiShirt.find((x) => x.id === id) || PALETTES.aiShirt[0];
+                const pal = findShirtPalette(id, true);
                 return '#' + pal.hex.toString(16).padStart(6, '0');
             };
             document.getElementById('online-grid-1v1').style.display = is2v2 ? 'none' : 'grid';
