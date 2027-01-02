@@ -4363,6 +4363,9 @@
                     mesh.userData._restToRootMat = new THREE.Matrix4().multiplyMatrices(rootInvForColor, mesh.matrixWorld);
                 });
 
+                // Đo một lần ở tư thế nghỉ, dùng để cân bằng kích thước
+                parsedObj.userData.fitBox = this._measureModelBox(parsedObj);
+
                 // Nhận diện khung xương humanoid đa định dạng + fallback không gian
                 const rigRes = this._detectCustomRigBones(parsedObj);
                 this.aiRig = rigRes.rig;
@@ -4425,6 +4428,27 @@
             }
         },
 
+        // Đo khung bao THỰC TẾ của model (tính cả biến dạng do xương) để cân bằng kích thước
+        _measureModelBox(obj) {
+            obj.updateMatrixWorld(true);
+            const box = new THREE.Box3();
+            const v = new THREE.Vector3();
+            obj.traverseVisible((node) => {
+                if (!node.isMesh || !node.geometry || !node.geometry.attributes.position) return;
+                const pos = node.geometry.attributes.position;
+                const skinned = node.isSkinnedMesh && node.skeleton && node.geometry.attributes.skinIndex;
+                if (skinned) node.skeleton.update();
+                // Model nhiều đỉnh thì lấy mẫu để không bị khựng
+                const step = Math.max(1, Math.floor(pos.count / 20000));
+                for (let i = 0; i < pos.count; i += step) {
+                    v.fromBufferAttribute(pos, i);
+                    if (skinned) node.boneTransform(i, v);
+                    box.expandByPoint(v.applyMatrix4(node.matrixWorld));
+                }
+            });
+            return box.isEmpty() ? box.setFromObject(obj) : box;
+        },
+
         updateCustomAIAppearance(cosmetics) {
             return this.updateCustomModelAppearance('ai', cosmetics);
         },
@@ -4447,13 +4471,20 @@
             const box = (this.aiCustomBaseBox && !this.aiCustomBaseBox.isEmpty())
                 ? this.aiCustomBaseBox
                 : new THREE.Box3().setFromObject(this.aiCustomLoadedObj);
+            const fitBox = this.aiCustomLoadedObj.userData.fitBox || box;
             const size = new THREE.Vector3();
-            box.getSize(size);
-            const h = Math.max(0.001, size.y);
+            fitBox.getSize(size);
             const targetH = cfg.height || 1.72;
-            const scale = targetH / h;
+            // Giới hạn cả chiều cao lẫn bề ngang/chiều dài (cho model 4 chân, có cánh, đuôi dài...)
+            const maxSpread = targetH * 1.3;
+            const scale = Math.min(
+                targetH / Math.max(1e-6, size.y),
+                maxSpread / Math.max(1e-6, size.x, size.z)
+            );
+            const center = fitBox.getCenter(new THREE.Vector3());
             this.aiCustomPivot.scale.set(scale, scale, scale);
-            this.aiCustomPivot.position.set(0, -box.min.y * scale, 0);
+            // Canh model vào giữa và cho chân chạm sân
+            this.aiCustomPivot.position.set(-center.x * scale, -fitBox.min.y * scale, -center.z * scale);
             this.aiCustomYawGroup.rotation.y = THREE.MathUtils.degToRad(cfg.rotY || 0);
 
             // Đồng bộ lại trục quay xương sau mỗi lần thay đổi rotY / chiều cao
