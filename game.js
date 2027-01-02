@@ -4380,6 +4380,15 @@
                     mesh.userData._restToRootMat = new THREE.Matrix4().multiplyMatrices(rootInvForColor, mesh.matrixWorld);
                 });
 
+                // Ẩn các tấm hiệu ứng (khói, vệt sáng...) đi kèm model rip từ game: trong three.js chúng hiện thành mảng lớn
+                if (this.aiCustomMeshes.some((m) => m.isSkinnedMesh)) {
+                    const fxName = /(^|[_ ])EF_|glow|smoke|daoguang/i;
+                    this.aiCustomMeshes.forEach((m) => {
+                        const names = [m.name, m.parent && m.parent.name, m.material && m.material.name].join(' ');
+                        if (!m.isSkinnedMesh && fxName.test(names)) m.visible = false;
+                    });
+                }
+
                 // Đo một lần ở tư thế nghỉ, dùng để cân bằng kích thước
                 parsedObj.userData.fitBox = this._measureModelBox(parsedObj);
 
@@ -4451,8 +4460,17 @@
             const box = new THREE.Box3();
             const v = new THREE.Vector3();
             const xs = [], ys = [], zs = [];
+            // Nếu thân model là lưới có xương thì chỉ đo thân, bỏ qua hiệu ứng/phụ kiện rời
+            let skinnedCount = 0, totalCount = 0;
+            obj.traverseVisible((node) => {
+                if (!node.isMesh || !node.geometry.attributes.position) return;
+                totalCount += node.geometry.attributes.position.count;
+                if (node.isSkinnedMesh) skinnedCount += node.geometry.attributes.position.count;
+            });
+            const bodyOnly = skinnedCount > totalCount * 0.5;
             obj.traverseVisible((node) => {
                 if (!node.isMesh || !node.geometry || !node.geometry.attributes.position) return;
+                if (bodyOnly && !node.isSkinnedMesh) return;
                 // Bỏ qua vợt gắn trên tay model
                 for (let n = node; ignore && n; n = n.parent) if (n === ignore) return;
                 const pos = node.geometry.attributes.position;
