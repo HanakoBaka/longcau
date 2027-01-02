@@ -1000,7 +1000,7 @@
                 let vy = (targetY - startPos.y + 0.5 * this.GRAVITY * duration * duration) / duration;
                 let vz = (targetZ - startPos.z) / duration;
 
-                for (let iter = 0; iter < 8; iter++) {
+                for (let iter = 0; iter < 60; iter++) {
                     const p = { x: startPos.x, y: startPos.y, z: startPos.z };
                     const v = { x: vx, y: vy, z: vz };
                     const step = 0.02;
@@ -1053,15 +1053,13 @@
                 }
             }
 
-            // Giới hạn tốc độ tối đa đảm bảo game mượt và dễ đọc quỹ đạo
-            const spd = Math.hypot(best.vx, best.vy, best.vz);
-            const maxSpd = 28.5;
-            if (spd > maxSpd) {
-                const s = maxSpd / spd;
-                best.vx *= s;
-                best.vy *= s;
-                best.vz *= s;
+            // Giới hạn tốc độ tối đa: kéo dài thời gian bay rồi tính lại (không cắt vận tốc làm lệch điểm rơi)
+            const maxSpd = 70;
+            for (let i = 0; i < 20 && Math.hypot(best.vx, best.vy, best.vz) > maxSpd; i++) {
+                T += 0.06;
+                best = attemptSolve(T);
             }
+
             return { x: best.vx, y: best.vy, z: best.vz };
         }
     };
@@ -3955,7 +3953,11 @@
                 s.src = url;
                 s.async = true;
                 s.onload = () => resolve(true);
-                s.onerror = () => reject(new Error('Không tải được script: ' + url));
+                s.onerror = () => {
+                    delete this._loadedExternalScripts[url];
+                    s.remove();
+                    reject(new Error('Không tải được script: ' + url));
+                };
                 document.head.appendChild(s);
             });
             this._loadedExternalScripts[url] = p;
@@ -4486,6 +4488,12 @@
 
                 if (mode === 'original') {
                     if (this.aiCustomTexture) {
+                        // GLB/GLTF dùng gốc UV ngược so với FBX
+                        const flipY = !/\.(glb|gltf)$/i.test((this.aiCustomMeta && this.aiCustomMeta.fileName) || '');
+                        if (this.aiCustomTexture.flipY !== flipY) {
+                            this.aiCustomTexture.flipY = flipY;
+                            this.aiCustomTexture.needsUpdate = true;
+                        }
                         mesh.material = new THREE.MeshStandardMaterial({
                             map: this.aiCustomTexture,
                             roughness: 0.72,
@@ -5565,6 +5573,7 @@
                         this._dom['custom-ai-status'].innerHTML = `Đã khôi phục <b>${this._escapeHtml(cachedAi.fileName)}</b> (${this._formatCustomMetaLabel(res.meta)}).`;
                         this._dom['custom-ai-controls'].style.display = 'flex';
                         this._syncLockerPreviews();
+                        await this._restoreCustomTexture('ai');
                     }
                 }
                 const cachedPlayer = await ModelCacheDB.get('custom_player_model');
@@ -5575,11 +5584,28 @@
                         this._dom['custom-player-status'].innerHTML = `Đã khôi phục <b>${this._escapeHtml(cachedPlayer.fileName)}</b> (${this._formatCustomMetaLabel(res.meta)}).`;
                         this._dom['custom-player-controls'].style.display = 'flex';
                         this._syncLockerPreviews();
+                        await this._restoreCustomTexture('player');
                     }
                 }
             } catch (e) {
                 // Không làm gián đoạn game nếu không đọc được bộ nhớ đệm
             }
+        },
+
+        async _restoreCustomTexture(slot) {
+            const blob = await ModelCacheDB.get(`custom_${slot}_tex`);
+            if (!blob) return;
+            const url = URL.createObjectURL(blob);
+            new THREE.TextureLoader().load(
+                url,
+                (tex) => {
+                    URL.revokeObjectURL(url);
+                    tex.encoding = THREE.sRGBEncoding;
+                    SceneModule.setCustomModelTexture(slot, tex, this.data.cosmetics);
+                },
+                undefined,
+                () => URL.revokeObjectURL(url)
+            );
         },
 
         _formatCustomMetaLabel(meta) {
@@ -5863,6 +5889,7 @@
                         this.data.cosmetics.aiCustom.colorMode = 'original';
                         StorageModule.save(this.data);
                         SceneModule.setCustomModelTexture('ai', tex, this.data.cosmetics);
+                        ModelCacheDB.set('custom_ai_tex', file);
                         this._syncLockerPreviews();
                         this._showLockerToast('Đã gắn Texture rời', file.name, '#2e99c9');
                     },
@@ -5949,6 +5976,7 @@
                         this.data.cosmetics.playerCustom.colorMode = 'original';
                         StorageModule.save(this.data);
                         SceneModule.setCustomModelTexture('player', tex, this.data.cosmetics);
+                        ModelCacheDB.set('custom_player_tex', file);
                         this._syncLockerPreviews();
                         this._showLockerToast('Đã gắn Texture rời', file.name, '#2e99c9');
                     },
@@ -6088,6 +6116,7 @@
                     this._renderKeybindList();
                     return;
                 }
+                if (e.code === 'KeyM') return; // M dành riêng cho bật/tắt nhạc
                 this.data.keybinds[this.rebindingAction] = e.code;
                 this.rebindingAction = null;
                 StorageModule.save(this.data);
@@ -6097,7 +6126,7 @@
 
             // Không chặn phím tắt khi đang gõ tên / mã phòng
             const tag = document.activeElement && document.activeElement.tagName;
-            if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+            if (tag === 'TEXTAREA' || (tag === 'INPUT' && document.activeElement.type !== 'range')) return;
 
             const kb = this.data.keybinds;
             this.keys[e.code] = true;
@@ -6297,6 +6326,7 @@
             if (name !== 'playing') {
                 this._dom['shuttle-lock-hud'].classList.remove('visible');
                 this._setSlowMo(false);
+                this.player.slowMoToggle = false;
                 AudioModule.setBGMTrack('menu', name === 'paused');
             } else {
                 AudioModule.setBGMTrack('match', false);
@@ -6389,6 +6419,7 @@
         },
 
         resumeMatch() {
+            if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
             this.mode = 'playing';
             this._dom['settings-overlay'].classList.remove('active');
             AudioModule.setBGMTrack('match', false);
@@ -6712,11 +6743,23 @@
             this.feedbackTimer = setTimeout(() => banner.classList.remove('show'), 1250);
         },
 
+        // Đánh đôi: chỉ người đứng ô chéo với người giao mới được đỡ giao cầu
+        _serveReceiverSlot() {
+            const srv = this.match.activeServerSlot;
+            const pair = this.match.servingTeam === 'A' ? ['b1', 'b2'] : ['a1', 'a2'];
+            const sides = this.match.courtSides;
+            return pair.find((id) => sides[id] === sides[srv]) || pair[0];
+        },
+
+        _mayReturnShuttle(slotId) {
+            return !(this._isDoubles() && this.shuttle.isServeShot) || slotId === this._serveReceiverSlot();
+        },
+
         _evaluateReachAndTiming() {
             const p = this.player;
             const s = this.shuttle;
             const myTeam = this._myTeam();
-            if (!s.inFlight || s.lastHitterTeam === myTeam || s.hitCooldown > 0) {
+            if (!s.inFlight || s.lastHitterTeam === myTeam || s.hitCooldown > 0 || !this._mayReturnShuttle(this._mySlotId())) {
                 return { canHit: false, state: 'wait' };
             }
             const dx = s.pos.x - p.x;
@@ -6766,7 +6809,7 @@
             }
 
             return {
-                canHit: reachOk && heightOk,
+                canHit: reachOk && heightOk && s.pos.z >= 0, // không với vợt qua lưới
                 state,
                 horizDist,
                 isNearNet,
@@ -6960,6 +7003,7 @@
             this.match.pointPauseTimer = 1.45;
             this.shuttle.inFlight = false;
             this._setSlowMo(false);
+            this.player.slowMoToggle = false;
 
             const playerWon = winnerTeam === 'A';
             if (playerWon) this.match.playerScore++;
@@ -7489,6 +7533,13 @@
                 }
             }
 
+            // Quả giao cầu đôi: phân công đúng người đỡ
+            if (s.inFlight && s.isServeShot && this._isDoubles()) {
+                const receiver = this._serveReceiverSlot();
+                if (headingToA) primaryA = receiver;
+                if (headingToB) primaryB = receiver;
+            }
+
             botList.forEach((act) => {
                 const isTeamA = act.team === 'A';
                 const isPrimary = isTeamA ? (primaryA === act.slotId) : (primaryB === act.slotId);
@@ -7568,7 +7619,8 @@
 
                     // Kiểm tra đón cầu
                     const onMySide = isTeamA ? (s.pos.z >= 0.18) : (s.pos.z <= -0.18);
-                    const canHitTeam = s.inFlight && s.lastHitterTeam !== act.team && s.hitCooldown <= 0 && onMySide;
+                    const canHitTeam = s.inFlight && s.lastHitterTeam !== act.team && s.hitCooldown <= 0 && onMySide
+                        && this._mayReturnShuttle(act.slotId);
                     if (
                         canHitTeam &&
                         s.pos.y >= 0.18 &&
@@ -7586,7 +7638,7 @@
                             });
                         }
                         // Không cướp quả sát ngay trước mặt đồng đội người thật (cả Đội A lẫn Đội B)!
-                        const respectPlayerSpace = minHumanMateDist > 1.75 || s.pos.y < 0.72;
+                        const respectPlayerSpace = s.isServeShot || minHumanMateDist > 1.75 || s.pos.y < 0.72;
                         const effReach = aProf.reachRadius * (isTeamA ? 1.08 : 1.0) * (s.incomingSmash ? aProf.smashReachScale : 1.0);
                         if (respectPlayerSpace && dist <= effReach && act.reactionTimer <= 0.04) {
                             const stretched = dist > effReach * 0.68;
