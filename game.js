@@ -1205,12 +1205,12 @@
                 antialias: true,
                 powerPreference: 'high-performance'
             });
-            this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.85));
+            this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
             this.renderer.setSize(window.innerWidth, window.innerHeight);
             this.renderer.shadowMap.enabled = true;
             this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
             this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-            this.renderer.toneMappingExposure = 0.94;
+            this.renderer.toneMappingExposure = 1.02;
             this.renderer.outputEncoding = THREE.sRGBEncoding;
 
             this.scene = new THREE.Scene();
@@ -1250,6 +1250,15 @@
             this.aiShadowMesh.rotation.x = -Math.PI / 2;
             this.aiShadowMesh.position.y = 0.008;
             this.scene.add(this.aiShadowMesh);
+
+            // Làm nét các vân bề mặt khi nhìn xiên (sân, sàn gỗ...)
+            const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+            this.scene.traverse((node) => {
+                const mats = node.material ? [].concat(node.material) : [];
+                mats.forEach((m) => {
+                    if (m.map) { m.map.anisotropy = maxAniso; m.map.needsUpdate = true; }
+                });
+            });
 
             this._installRealismHooks();
             this._buildFPVViewModel(cosmetics);
@@ -1293,12 +1302,12 @@
                         }
                     }
                     if (this.renderer) {
-                        this.renderer.toneMappingExposure = isOutdoor ? 0.96 : 0.94;
+                        this.renderer.toneMappingExposure = isOutdoor ? 0.98 : 1.02;
                     }
                     if (this.hemiLight) {
                         this.hemiLight.color.setHex(isOutdoor ? 0xdfe9f2 : 0xd5e2ee);
                         this.hemiLight.groundColor.setHex(isOutdoor ? 0x3b5938 : 0x26352f);
-                        this.hemiLight.intensity = isOutdoor ? 0.68 : 0.62;
+                        this.hemiLight.intensity = isOutdoor ? 0.68 : 0.52;
                     }
                     if (this.mainDirLight) {
                         this.mainDirLight.color.setHex(isOutdoor ? 0xfaefd9 : 0xf5ead8);
@@ -1540,15 +1549,15 @@
 
         _buildLights() {
             // Hệ thống 3 điểm sáng + bán cầu hài hòa: rõ khối, dịu mắt, không quá tối hay chói lóa
-            this.hemiLight = new THREE.HemisphereLight(0xd5e2ee, 0x26352f, 0.62);
+            this.hemiLight = new THREE.HemisphereLight(0xd5e2ee, 0x26352f, 0.52);
             this.hemiLight.position.set(0, 14, 0);
             this.scene.add(this.hemiLight);
 
             this.mainDirLight = new THREE.DirectionalLight(0xf5ead8, 0.86);
             this.mainDirLight.position.set(5.4, 12.2, 4.8);
             this.mainDirLight.castShadow = true;
-            this.mainDirLight.shadow.mapSize.width = 2048;
-            this.mainDirLight.shadow.mapSize.height = 2048;
+            this.mainDirLight.shadow.mapSize.width = 3072;
+            this.mainDirLight.shadow.mapSize.height = 3072;
             this.mainDirLight.shadow.camera.near = 2;
             this.mainDirLight.shadow.camera.far = 28;
             this.mainDirLight.shadow.camera.left = -7.5;
@@ -1580,9 +1589,9 @@
                 map: TextureModule.createCourtTexture(courtPal),
                 bumpMap: this.courtBumpTex,
                 bumpScale: 0.0085,
-                roughness: 0.88,
+                roughness: 0.6,
                 metalness: 0.0,
-                envMapIntensity: 0.22
+                envMapIntensity: 0.42
             });
             this.courtMesh = new THREE.Mesh(courtGeo, courtMat);
             this.courtMesh.rotation.x = -Math.PI / 2;
@@ -1591,6 +1600,14 @@
             this.scene.add(this.courtMesh);
 
             this.indoorGroup = new THREE.Group();
+
+            // Hai đèn pha sân đấu: tạo vùng sáng tập trung và độ bóng trên mặt thảm
+            [-1, 1].forEach((side) => {
+                const spot = new THREE.SpotLight(0xfff1dc, 0.42, 30, Math.PI / 5, 0.7, 1);
+                spot.position.set(side * 5.5, 10, side * 3.5);
+                spot.target.position.set(0, 0, side * 2.5);
+                this.indoorGroup.add(spot, spot.target);
+            });
 
             const hallFloor = new THREE.Mesh(
                 new THREE.PlaneGeometry(36, 40),
@@ -4429,12 +4446,14 @@
         },
 
         // Đo khung bao THỰC TẾ của model (tính cả biến dạng do xương) để cân bằng kích thước
-        _measureModelBox(obj) {
+        _measureModelBox(obj, toLocal, ignore) {
             obj.updateMatrixWorld(true);
             const box = new THREE.Box3();
             const v = new THREE.Vector3();
             obj.traverseVisible((node) => {
                 if (!node.isMesh || !node.geometry || !node.geometry.attributes.position) return;
+                // Bỏ qua vợt gắn trên tay model
+                for (let n = node; ignore && n; n = n.parent) if (n === ignore) return;
                 const pos = node.geometry.attributes.position;
                 const skinned = node.isSkinnedMesh && node.skeleton && node.geometry.attributes.skinIndex;
                 if (skinned) node.skeleton.update();
@@ -4443,10 +4462,36 @@
                 for (let i = 0; i < pos.count; i += step) {
                     v.fromBufferAttribute(pos, i);
                     if (skinned) node.boneTransform(i, v);
-                    box.expandByPoint(v.applyMatrix4(node.matrixWorld));
+                    v.applyMatrix4(node.matrixWorld);
+                    if (toLocal) v.applyMatrix4(toLocal);
+                    box.expandByPoint(v);
                 }
             });
             return box.isEmpty() ? box.setFromObject(obj) : box;
+        },
+
+        // Tự động chỉnh cỡ: đo model đúng như đang hiển thị (kể cả khi animation đổi tỉ lệ)
+        _autoFitTick() {
+            const obj = this.aiCustomLoadedObj;
+            if (!obj || !this.aiCustomRoot || !this.aiCustomRoot.visible || !this._fitCosmetics) return;
+            const data = obj.userData;
+            data.fitFrame = (data.fitFrame || 0) + 1;
+            if (![10, 45, 90, 180].includes(data.fitFrame)) return;
+
+            this.aiCustomRoot.updateMatrixWorld(true);
+            const toRoot = new THREE.Matrix4().copy(this.aiCustomRoot.matrixWorld).invert();
+            const size = this._measureModelBox(obj, toRoot, this.aiCustomRacketPivot).getSize(new THREE.Vector3());
+            const slot = this._activeCustomSlot;
+            const cfg = this._fitCosmetics[slot === 'player' ? 'playerCustom' : 'aiCustom'] || {};
+            const targetH = cfg.height || 1.72;
+            const factor = Math.min(
+                targetH / Math.max(1e-6, size.y),
+                targetH * 1.3 / Math.max(1e-6, size.x, size.z)
+            );
+            // Lệch ít (do tư thế) thì giữ nguyên để model không giật
+            if (!isFinite(factor) || (factor > 0.85 && factor < 1.2)) return;
+            data.fitFix = (data.fitFix || 1) * factor;
+            this.updateCustomModelAppearance(slot, this._fitCosmetics);
         },
 
         updateCustomAIAppearance(cosmetics) {
@@ -4461,6 +4506,7 @@
                 if (prevSlot !== slot) this._useCustomSlot(prevSlot);
                 return;
             }
+            this._fitCosmetics = cosmetics;
             const isPlayer = slot === 'player';
             const cfg = (cosmetics && (isPlayer ? cosmetics.playerCustom : cosmetics.aiCustom)) || { rotY: 0, height: 1.72, colorMode: 'auto_kit' };
             const shirtPal = isPlayer
@@ -4480,7 +4526,7 @@
             const scale = Math.min(
                 targetH / Math.max(1e-6, size.y),
                 maxSpread / Math.max(1e-6, size.x, size.z)
-            );
+            ) * (this.aiCustomLoadedObj.userData.fitFix || 1);
             const center = fitBox.getCenter(new THREE.Vector3());
             this.aiCustomPivot.scale.set(scale, scale, scale);
             // Canh model vào giữa và cho chân chạm sân
@@ -7965,6 +8011,7 @@
 
             if (SceneModule.renderer && SceneModule.scene && SceneModule.camera) {
                 SceneModule.renderer.render(SceneModule.scene, SceneModule.camera);
+                SceneModule._autoFitTick();
             }
 
             requestAnimationFrame((nextTs) => this.loop(nextTs));
